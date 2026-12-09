@@ -52,6 +52,21 @@ class _BackupPageState extends State<BackupPage> {
     }
   }
 
+  /// 备份默认位于应用私有目录；列表里的「保存」走系统保存对话框，
+  /// 让自动备份也能落到用户可访问的位置。
+  Future<void> _saveBackup(File file) async {
+    await _guard(() async {
+      final saved = await FilePicker.saveFile(
+        fileName: p.basename(file.path),
+        bytes: await file.readAsBytes(),
+        mimeType: 'application/gzip',
+        dialogTitle: tr('保存'),
+      );
+      if (!mounted) return;
+      if (saved != null) context.toast(tr('已保存'));
+    });
+  }
+
   Future<void> _create() async {
     final options = await showDialog<BackupOptions>(
       context: context,
@@ -66,10 +81,14 @@ class _BackupPageState extends State<BackupPage> {
       await _refresh();
       if (!mounted) return;
       context.toast(tr('备份已保存'));
-      await shareContent(
-        context,
-        files: [XFile(file.path)],
-        subject: p.basename(file.path),
+      // 备份默认写入应用私有目录，Android 11 起用户无法通过文件管理器访问，
+      // 卸载应用也会一并删除；这里立即交给系统保存对话框，让用户拿到可自行
+      // 保管的副本。
+      await FilePicker.saveFile(
+        fileName: p.basename(file.path),
+        bytes: await file.readAsBytes(),
+        mimeType: 'application/gzip',
+        dialogTitle: tr('保存'),
       );
     });
   }
@@ -195,8 +214,13 @@ class _BackupPageState extends State<BackupPage> {
               onTap: () => Navigator.pop(ctx, 'restore'),
             ),
             ListTile(
+              leading: const Icon(Icons.save_alt_rounded),
+              title: SelectionContainer.disabled(child: Text(tr('保存'))),
+              onTap: () => Navigator.pop(ctx, 'save'),
+            ),
+            ListTile(
               leading: const Icon(Icons.share_rounded),
-              title: SelectionContainer.disabled(child: Text(tr('分享 / 另存'))),
+              title: SelectionContainer.disabled(child: Text(tr('分享'))),
               onTap: () => Navigator.pop(ctx, 'share'),
             ),
             ListTile(
@@ -212,6 +236,8 @@ class _BackupPageState extends State<BackupPage> {
     switch (action) {
       case 'restore':
         await _restoreFile(XFile(f.path));
+      case 'save':
+        await _saveBackup(f);
       case 'share':
         await _guard(() => shareContent(context, files: [XFile(f.path)]));
       case 'delete':

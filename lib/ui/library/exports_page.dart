@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
@@ -113,6 +114,26 @@ class _ExportsPageState extends State<ExportsPage> {
     }
   }
 
+  /// 导出结果原本只位于应用私有目录；交给系统保存对话框后，
+  /// 用户才能得到一份自己可访问的副本。
+  Future<void> _save(BuildContext context, File file) async {
+    try {
+      final saved = await FilePicker.saveFile(
+        fileName: p.basename(file.path),
+        bytes: await file.readAsBytes(),
+        mimeType: switch (p.extension(file.path).toLowerCase()) {
+          '.pdf' => 'application/pdf',
+          '.zip' => 'application/zip',
+          _ => 'application/octet-stream',
+        },
+        dialogTitle: tr('导出文件'),
+      );
+      if (context.mounted && saved != null) context.toast(tr('已保存'));
+    } catch (_) {
+      if (context.mounted) context.toast(tr('保存失败，请重试'));
+    }
+  }
+
   Widget _file(BuildContext context, File file) {
     final stat = file.statSync();
     return ListRow(
@@ -128,6 +149,11 @@ class _ExportsPageState extends State<ExportsPage> {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
+          IconButton(
+            tooltip: tr('保存'),
+            icon: const Icon(Icons.save_alt_rounded),
+            onPressed: () => _save(context, file),
+          ),
           IconButton(
             tooltip: tr('分享'),
             icon: const Icon(Icons.ios_share_rounded),

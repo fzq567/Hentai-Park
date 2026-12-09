@@ -3,12 +3,14 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:gal/gal.dart';
 import 'package:path/path.dart' as p;
 
 import '../../core/content_scope.dart';
 import '../../core/localization.dart';
 import '../../core/models.dart';
 import '../../core/settings.dart';
+import '../../core/storage.dart';
 import '../../core/titles.dart';
 import '../../engine/source_manager.dart';
 import '../../game/downloads.dart';
@@ -890,9 +892,17 @@ class _TaskTile extends StatelessWidget {
                 t.chapters.length == 1 &&
                 t.completed.contains(t.chapters.first.id))
               ListTile(
-                leading: const Icon(Icons.ios_share_rounded),
+                leading: const Icon(Icons.save_alt_rounded),
                 title: SelectionContainer.disabled(child: Text(tr('导出视频文件'))),
                 onTap: () => Navigator.pop(ctx, 'video'),
+              ),
+            if (t.isVideo &&
+                t.chapters.length == 1 &&
+                t.completed.contains(t.chapters.first.id))
+              ListTile(
+                leading: const Icon(Icons.ios_share_rounded),
+                title: SelectionContainer.disabled(child: Text(tr('分享'))),
+                onTap: () => Navigator.pop(ctx, 'shareVideo'),
               ),
             ListTile(
               leading: const Icon(Icons.delete_outline_rounded),
@@ -938,11 +948,74 @@ class _TaskTile extends StatelessWidget {
             Directory(p.join(DownloadManager.instance.root.path, 'exports')),
           );
           if (!context.mounted) return;
-          await shareContent(context, files: [XFile(exported.path)]);
+          final quality = t.videoQuality ?? 0;
+          await _saveExportedVideo(
+            context,
+            exported,
+            '${t.item.title}${quality > 0 ? ' [${quality}P]' : ''}',
+          );
+        }
+      case 'shareVideo':
+        final shareFile = await DownloadManager.instance.localVideo(
+          t.item.source,
+          t.item.id,
+          episodeId: t.chapters.first.id,
+        );
+        if (shareFile != null && context.mounted) {
+          await shareContent(context, files: [XFile(shareFile.path)]);
         }
       case 'delete':
         await _confirmDelete(context);
     }
+  }
+
+  /// 视频导出：mp4 等按作品名复制一份后存入系统相册（Gal 只能接收路径，
+  /// 无法指定显示名），HLS 打包出的 zip 交给系统保存对话框。原先的实现
+  /// 只是把私有缓存文件递给分享面板，用户并不会得到可访问的副本。
+  Future<void> _saveExportedVideo(
+    BuildContext context,
+    File file,
+    String baseName,
+  ) async {
+    const videos = {'.mp4', '.m4v', '.mkv', '.webm', '.mov'};
+    final extension = p.extension(file.path).toLowerCase();
+    final name = _displayFileName(baseName, extension);
+    try {
+      if (videos.contains(extension)) {
+        final temp = AppPaths.cache;
+        await temp.create(recursive: true);
+        final copy = File(p.join(temp.path, name));
+        await file.copy(copy.path);
+        try {
+          if (!await Gal.hasAccess()) await Gal.requestAccess();
+          await Gal.putVideo(copy.path);
+        } finally {
+          if (await copy.exists()) await copy.delete();
+        }
+        if (context.mounted) context.toast(tr('已保存到相册'));
+        return;
+      }
+      final saved = await FilePicker.saveFile(
+        fileName: name,
+        bytes: await file.readAsBytes(),
+        mimeType: 'application/zip',
+        dialogTitle: tr('导出文件'),
+      );
+      if (context.mounted && saved != null) context.toast(tr('已保存'));
+    } catch (_) {
+      if (context.mounted) context.toast(tr('保存失败，请重试'));
+    }
+  }
+
+  /// 去掉各平台不允许出现在文件名里的字符，并限制长度。
+  String _displayFileName(String raw, String extension) {
+    final cleaned = raw
+        .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1f]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final base = cleaned.isEmpty ? 'video' : cleaned;
+    final limited = base.length > 80 ? base.substring(0, 80).trim() : base;
+    return '$limited$extension';
   }
 
   Future<void> _exportImages(BuildContext context, {bool pdf = false}) async {
