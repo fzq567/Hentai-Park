@@ -87,6 +87,7 @@ class ShortVideoPlayer implements ShortVideoHandle {
         _check(cancel);
         controller = VideoPlayerController.file(
           file,
+          viewType: VideoViewType.platformView,
           videoPlayerOptions: VideoPlayerOptions(allowBackgroundPlayback: true),
         );
         await initializePlayer(controller, cancel);
@@ -138,6 +139,7 @@ class ShortVideoPlayer implements ShortVideoHandle {
       _check(cancel);
       controller = VideoPlayerController.networkUrl(
         uri,
+        viewType: VideoViewType.platformView,
         videoPlayerOptions: VideoPlayerOptions(allowBackgroundPlayback: true),
       );
       await initializePlayer(controller, cancel);

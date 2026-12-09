@@ -379,6 +379,7 @@ class VideoSession extends ChangeNotifier {
               await _open(
                 VideoPlayerController.networkUrl(
                   url,
+                  viewType: VideoViewType.platformView,
                   videoPlayerOptions: VideoPlayerOptions(
                     allowBackgroundPlayback: true,
                   ),
@@ -397,6 +398,7 @@ class VideoSession extends ChangeNotifier {
           await _open(
             VideoPlayerController.file(
               playbackFile,
+              viewType: VideoViewType.platformView,
               videoPlayerOptions: VideoPlayerOptions(
                 allowBackgroundPlayback: true,
               ),
@@ -476,6 +478,7 @@ class VideoSession extends ChangeNotifier {
       await _open(
         VideoPlayerController.networkUrl(
           url,
+          viewType: VideoViewType.platformView,
           videoPlayerOptions: VideoPlayerOptions(allowBackgroundPlayback: true),
         ),
         at: at,

@@ -87,6 +87,7 @@ class PreparedVideo {
           check();
           controller = VideoPlayerController.networkUrl(
             url,
+            viewType: VideoViewType.platformView,
             videoPlayerOptions: VideoPlayerOptions(
               allowBackgroundPlayback: true,
             ),
@@ -94,6 +95,7 @@ class PreparedVideo {
         } else {
           controller = VideoPlayerController.file(
             local,
+            viewType: VideoViewType.platformView,
             videoPlayerOptions: VideoPlayerOptions(
               allowBackgroundPlayback: true,
             ),
@@ -129,6 +131,7 @@ class PreparedVideo {
         check();
         controller = VideoPlayerController.networkUrl(
           url,
+          viewType: VideoViewType.platformView,
           videoPlayerOptions: VideoPlayerOptions(allowBackgroundPlayback: true),
         );
       }
