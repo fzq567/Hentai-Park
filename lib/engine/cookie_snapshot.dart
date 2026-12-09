@@ -58,9 +58,9 @@ void validateCookieSnapshot(Object? snapshot, {List<String>? domains}) {
     }
     if (name == '.index') {
       if (data is! List || data.any((host) => !hostAllowed(host))) invalid();
-      for (final host in data) {
-        if (!snapshot.containsKey('ie0_ps1/$host')) invalid();
-      }
+      // cookie_jar 会在主机文件被删除后仍把主机名留在 .index 中（cookie 全部
+      // 过期，或全部为共享域 cookie 而收进 .domains）。缺少主机文件只表示该
+      // 主机没有站点本地 Cookie，不影响快照安全性。
     } else if (name == '.domains') {
       if (data is! Map) invalid();
       for (final domain in data.entries) {
@@ -132,4 +132,50 @@ Map<String, String> normalizeCookieSnapshot(Object? input) {
   };
   validateCookieSnapshot(snapshot);
   return snapshot;
+}
+
+/// 备份里可能包含插件未声明的辅助主机（CDN、镜像、跳转域）。恢复时按插件
+/// 声明域裁剪快照，而不是让整份备份失效；越界条目直接丢弃。
+Map<String, String> scopeCookieSnapshot(
+  Map<String, String> snapshot,
+  List<String> domains,
+) {
+  bool allowed(String host) {
+    final normalized = host.replaceFirst(RegExp(r'^\.'), '');
+    return publicDomainHost(normalized) && hostInDomains(normalized, domains);
+  }
+
+  final result = <String, String>{};
+  final hosts = <String>[];
+  String? sharedDomains;
+  for (final entry in snapshot.entries) {
+    final segments = entry.key.split('/');
+    if (segments.length != 2 || segments.first != 'ie0_ps1') continue;
+    final name = segments.last;
+    if (name == '.index') continue;
+    if (name == '.domains') {
+      sharedDomains = entry.value;
+      continue;
+    }
+    if (!allowed(name)) continue;
+    result[entry.key] = entry.value;
+    hosts.add(name);
+  }
+  if (sharedDomains != null) {
+    try {
+      final data = jsonDecode(sharedDomains);
+      if (data is Map) {
+        final kept = <String, Object?>{};
+        for (final domain in data.entries) {
+          final key = domain.key;
+          if (key is String && allowed(key)) kept[key] = domain.value;
+        }
+        if (kept.isNotEmpty) result['ie0_ps1/.domains'] = jsonEncode(kept);
+      }
+    } catch (_) {
+      // 无法解析的共享域数据直接丢弃。
+    }
+  }
+  result['ie0_ps1/.index'] = jsonEncode(hosts);
+  return result;
 }

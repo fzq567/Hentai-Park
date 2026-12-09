@@ -184,9 +184,17 @@ mixin _SourceState on _SourceRegistry {
           state['restoreCookies'] = snapshot;
         } else {
           final domains = declaredDomains(installed.json);
-          CookieStore.validateSnapshot(snapshot, domains: domains);
+          var scoped = snapshot;
+          try {
+            CookieStore.validateSnapshot(scoped, domains: domains);
+          } on FormatException {
+            // 备份可能包含插件未声明的辅助域（CDN、镜像、跳转域），
+            // 按声明域裁剪后重试，而不是让整份备份失效。
+            scoped = scopeCookieSnapshot(snapshot.cast<String, String>(), domains);
+            CookieStore.validateSnapshot(scoped, domains: domains);
+          }
           cookies[key] = (
-            snapshot: snapshot.cast<String, String>(),
+            snapshot: scoped.cast<String, String>(),
             domains: domains,
           );
           state.remove('restoreCookies');
