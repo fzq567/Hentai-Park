@@ -28,7 +28,9 @@ String downloadMediaExtension(VideoSource source, {bool keepPlaylist = false}) {
     'ogg',
     'opus',
   };
-  final format = source.format.toLowerCase();
+  // 插件省略 format 时按直链 MP4 处理（docs/SOURCE_API.md 的约定）。
+  final declared = source.format.trim().toLowerCase();
+  final format = declared.isEmpty ? 'mp4' : declared;
   if (!formats.contains(format)) throw SourceError('UNSUPPORTED', '媒体数据无效');
   return format;
 }

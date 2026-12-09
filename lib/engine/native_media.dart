@@ -246,7 +246,12 @@ class NativeMedia
             validate(target);
             continue;
           }
-          if (status != 200) {
+          // 部分 CDN 对不带 Range 的 GET 也返回 206，且 Content-Range 覆盖整个文件。
+          final contentRange = response.headers.value('content-range') ?? '';
+          final wholeFile =
+              status == 206 &&
+              RegExp(r'^bytes 0-\d+/(\d+|\*)$').hasMatch(contentRange);
+          if (status != 200 && !wholeFile) {
             await body.stream.listen((_) {}).cancel();
             throw SourceError(
               'NETWORK',
