@@ -137,8 +137,8 @@ internal fun SiteDocumentPage(source:String,site:JSONObject,address:String,login
                 if (!child) { parentFailed=true;parentReady=false }
                 if (child || popup==null) { failure=true;loaded=false }
             }
-            override fun onReceivedError(v:WebView,req:WebResourceRequest,e:WebResourceError){if(req.isForMainFrame)pageFailed()}
-            override fun onReceivedHttpError(v:WebView,req:WebResourceRequest,r:WebResourceResponse){if(req.isForMainFrame)pageFailed()}
+            override fun onReceivedError(v:WebView,req:WebResourceRequest,e:WebResourceError){if(req.isForMainFrame){android.util.Log.e("ParkDiag","webview.error host=${req.url.host} code=${e.errorCode} desc=${e.description}");pageFailed()}}
+            override fun onReceivedHttpError(v:WebView,req:WebResourceRequest,r:WebResourceResponse){if(req.isForMainFrame){android.util.Log.e("ParkDiag","webview.http host=${req.url.host} status=${r.statusCode}");pageFailed()}}
             override fun onRenderProcessGone(v:WebView,detail:RenderProcessGoneDetail):Boolean{pageFailed();return true}
         }
         view.webChromeClient=object:WebChromeClient(){

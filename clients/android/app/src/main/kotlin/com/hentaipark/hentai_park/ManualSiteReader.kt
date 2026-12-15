@@ -308,10 +308,16 @@ internal fun ManualSitePage(address: String, prefs: ReaderPreferences, action: S
                                     loaded = allowed(url) && !failure && documentUrl == view.url?.let(::document) && documentUrl !in failedDocuments
                                 }
                                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                                    if (request.isForMainFrame) failure = true
+                                    if (request.isForMainFrame) {
+                                        android.util.Log.e("ParkDiag", "webview.error host=${request.url.host} code=${error.errorCode} desc=${error.description}")
+                                        failure = true
+                                    }
                                 }
                                 override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
-                                    if (request.isForMainFrame) { failedDocuments.add(document(request.url.toString())); loaded = false }
+                                    if (request.isForMainFrame) {
+                                        android.util.Log.e("ParkDiag", "webview.http host=${request.url.host} status=${response.statusCode}")
+                                        failedDocuments.add(document(request.url.toString())); loaded = false
+                                    }
                                 }
                                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                                     failure = true

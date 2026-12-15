@@ -52,6 +52,11 @@ pub fn authorize(url: &Url, domains: &[String]) -> Result<(), Error> {
             }
         })
     {
+        crate::diag_log(&format!(
+            "authorize.blocked host={host} scheme={} domains={}",
+            url.scheme(),
+            domains.len()
+        ));
         return Err(Error::Blocked);
     }
     Ok(())

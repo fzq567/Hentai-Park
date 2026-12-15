@@ -250,6 +250,7 @@ impl SourceRuntime {
                 match response {
                     Ok(value) => json!({"ok": true,"value":value}),
                     Err(error) => {
+                        park_net::diag_log(&format!("host.error owner={owner} op={op} err={error:?}"));
                         let reason = match error {
                             Error::Connection => Some("CONNECTION"),
                             Error::Dns => Some("DNS"),

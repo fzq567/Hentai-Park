@@ -218,6 +218,36 @@ pub(super) fn checked(value: Value) -> Result<Value> {
     if value["ok"] == true {
         Ok(value["value"].clone())
     } else {
+        let error = &value["error"];
+        let host = error["url"]
+            .as_str()
+            .map(|url| {
+                url.split("://")
+                    .nth(1)
+                    .unwrap_or("")
+                    .split(['/', '?', '#'])
+                    .next()
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .unwrap_or_default();
+        park_net::diag_log(&format!(
+            "source.err code={} status={} host={} transport={} reason={} msg={}",
+            error["code"].as_str().unwrap_or("-"),
+            error["status"]
+                .as_u64()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "-".into()),
+            host,
+            error["diagnostics"]["transport"].as_str().unwrap_or("-"),
+            error["diagnostics"]["reason"].as_str().unwrap_or("-"),
+            error["message"]
+                .as_str()
+                .unwrap_or("-")
+                .chars()
+                .take(120)
+                .collect::<String>(),
+        ));
         Err(match value["error"]["code"].as_str() {
             Some("BLOCKED")
                 if value["error"]["status"] == 403

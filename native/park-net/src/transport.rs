@@ -17,6 +17,16 @@ use std::{
 use tokio_util::sync::CancellationToken;
 use url::{Position, Url};
 
+/// 记录被拒绝的具体检查点：Blocked 有多个出口，只看到 BLOCKED 无法判断原因。
+fn block(reason: &str, url: &Url) -> Error {
+    crate::diag_log(&format!(
+        "block.reason={reason} host={} scheme={}",
+        url.host_str().unwrap_or("-"),
+        url.scheme()
+    ));
+    Error::Blocked
+}
+
 pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36";
 
 const POOL_IDLE_TTL: Duration = Duration::from_secs(45);
@@ -401,7 +411,7 @@ impl Transport {
         read_only_text: bool,
     ) -> Result<Response, Error> {
         if session.purpose() != crate::Purpose::Source {
-            return Err(Error::Blocked);
+            return Err(block("purpose_plugin", &request.url));
         }
         self.buffered(
             session,
@@ -551,7 +561,7 @@ impl Transport {
         session_scope: bool,
     ) -> Result<WireResponse, Error> {
         if session.purpose() != crate::Purpose::Media {
-            return Err(Error::Blocked);
+            return Err(block("purpose_media", &request.url));
         }
         let scope = if session_scope {
             HostScope::PublicResource
@@ -598,7 +608,7 @@ impl Transport {
                 || request.body.is_some()
                 || request.connect_address.is_some())
         {
-            return Err(Error::Blocked);
+            return Err(block("public_resource", &request.url));
         }
         if request.connect_address.is_some_and(|ip| {
             !ip.is_ipv4()
@@ -607,7 +617,7 @@ impl Transport {
         }) || request.connect_address.is_some()
             && (!public_https(&request.url) || authorize(&request.url, domains).is_err())
         {
-            return Err(Error::Blocked);
+            return Err(block("connect_address", &request.url));
         }
         if !matches!(
             request.method,
@@ -619,7 +629,7 @@ impl Transport {
                 | Method::DELETE
                 | Method::OPTIONS
         ) {
-            return Err(Error::Blocked);
+            return Err(block("method", &request.url));
         }
         for name in [
             header::HOST,
@@ -657,7 +667,7 @@ impl Transport {
                 _ => true,
             };
             if !target_allowed {
-                return Err(Error::Blocked);
+                return Err(block("target", url));
             }
             let declared = authorize(url, domains).is_ok();
             let external_read = scope == HostScope::PluginHttp && !declared;
@@ -668,11 +678,11 @@ impl Transport {
                     || request.body.is_some()
                     || (url.origin() == original && request.connect_address.is_some())
                 {
-                    return Err(Error::Blocked);
+                    return Err(block("external_read", url));
                 }
                 crate::policy::strip_cross_origin(&mut request.headers);
             } else if scope == HostScope::Declared && !declared {
-                return Err(Error::Blocked);
+                return Err(block("declared_domain", url));
             }
             let pinned = if url.origin() == original {
                 request.connect_address

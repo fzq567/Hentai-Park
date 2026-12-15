@@ -23,6 +23,18 @@ import org.json.JSONObject
 import uniffi.park_ffi.*
 import java.io.ByteArrayOutputStream
 
+internal fun Throwable.diagText(limit: Int = 200): String {
+    val self = this
+    return buildString {
+        append(self.javaClass.simpleName)
+        self.message?.replace('\n', ' ')?.take(limit)?.let { append(" msg=").append(it) }
+        self.cause?.let { cause ->
+            append(" cause=").append(cause.javaClass.simpleName)
+            cause.message?.replace('\n', ' ')?.take(limit)?.let { append('(').append(it).append(')') }
+        }
+    }
+}
+
 private fun JSONArray.rows() = List(length()) { getJSONObject(it) }
 
 internal suspend fun <T> nativeRequest(run:(Request)->T):T = coroutineScope {
@@ -32,11 +44,17 @@ internal suspend fun <T> nativeRequest(run:(Request)->T):T = coroutineScope {
     finally {withContext(NonCancellable){watcher.cancelAndJoin();request.close()}}
 }
 
-internal suspend fun <T> sourceCall(context:Context,proxy:String,run:(SourceService,Request)->T):T =
-    nativeRequest { request ->
-        val service = try { AndroidSources.get(context,proxy) }
-        catch (e: Exception) { RuntimeJournal.sourceFailure(RuntimeJournal.Event.SourceHost,e); throw e }
-        run(service, request)
+internal suspend fun <T> sourceCall(context:Context,proxy:String,label:String="source",run:(SourceService,Request)->T):T =
+    try {
+        nativeRequest { request ->
+            val service = try { AndroidSources.get(context,proxy) }
+            catch (e: Exception) { RuntimeJournal.sourceFailure(RuntimeJournal.Event.SourceHost,e); throw e }
+            run(service, request)
+        }
+    } catch (e: CancellationException) { throw e }
+    catch (e: Exception) {
+        android.util.Log.e("ParkDiag", "sourceCall label=$label ${e.diagText()}")
+        throw e
     }
 
 internal fun SourceService.applyPluginChange(context: Context, offer: PluginOffer, request: Request) {

@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.View
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
@@ -99,13 +100,17 @@ internal object AndroidSources {
                         catch (_: java.io.IOException) { null }
                 }, request)
             }
-        } catch (error: Exception) { replacement.close(); throw error }
+        } catch (error: Exception) {
+            android.util.Log.e("ParkDiag", "sourceService.init failed ${error.diagText()}")
+            replacement.close(); throw error
+        }
         service?.close()
         browser?.close()
         service = replacement
         browser = nextBrowser
         activity?.get()?.let { nextBrowser.attach(it) }
         activeProxy = proxy
+        android.util.Log.i("ParkDiag", "sourceService.init proxy=${proxy.isNotBlank()} roots=${certs.size} multiProfile=${WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)}")
         return replacement
     }
 
@@ -210,7 +215,26 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
     }
 
     override fun request(source: String, payload: String): String {
+        val started = SystemClock.elapsedRealtime()
+        val raw = requestInner(source, payload)
+        android.util.Log.w("ParkDiag", "browser.resp elapsed=${SystemClock.elapsedRealtime() - started}ms ${respBrief(raw)}")
+        return raw
+    }
+
+    // 回包只记状态码、域名与长度，签名 URL、查询串和响应头都不落日志。
+    private fun respBrief(raw: String): String {
+        val head = raw.take(256)
+        val status = head.substringAfter("\"status\":", "-").substringBefore(',').substringBefore('}')
+        val host = head.substringAfter("\"url\":\"", "-").substringAfter("://", "-").substringBefore('/').substringBefore('"')
+        return "status=$status host=$host len=${raw.length}"
+    }
+
+    private fun requestInner(source: String, payload: String): String {
         val input = runCatching { JSONObject(payload) }.getOrNull() ?: return "{\"error\":\"CONFIG\"}"
+        runCatching {
+            val url = input.optString("url")
+            android.util.Log.i("ParkDiag", "browser.req source=$source method=${input.optString("method")} host=${Uri.parse(url).host}")
+        }
         val closeSession = input.optString("closeSession")
         if (closeSession.isNotEmpty()) {
             val sessionKey = "$source\u0000$closeSession"
@@ -301,6 +325,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
             val domains = input.optJSONArray("documentDomains") ?: input.optJSONArray("domains") ?: org.json.JSONArray()
             val host = Uri.parse(origin).host
             if (host.isNullOrBlank() || !allowedHost(host, domains)) {
+                android.util.Log.e("ParkDiag", "browser.blocked host=$host")
                 result.complete("{\"error\":\"BLOCKED\"}")
                 return
             }
@@ -328,10 +353,6 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
             }
             val entryKey = baseKey
             val entry = entries[entryKey] ?: run {
-                if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                    result.complete("{\"error\":\"UNSUPPORTED\"}")
-                    return
-                }
                 evictExcess()
                 if (entries.size >= maxEntries) {
                     handler.postDelayed({ execute(source, input, result, deadline) }, 50)
@@ -447,7 +468,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
             onDone()
             return
         }
-        val manager = WebViewCompat.getProfile(entry.view).cookieManager
+        val manager = if (entry.profile.isNotEmpty()) WebViewCompat.getProfile(entry.view).cookieManager else CookieManager.getInstance()
         fun seeded(success: Boolean) {
             if (closed || entries[entry.key] !== entry) return
             entry.seeding = false
@@ -577,12 +598,19 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
         entry.view.stopLoading()
         (entry.view.parent as? android.view.ViewGroup)?.removeView(entry.view)
         entry.view.destroy()
-        PlayerProfiles.release(entry.profile, context)
+        if (entry.profile.isNotEmpty()) PlayerProfiles.release(entry.profile, context)
     }
 
     private fun create(entryKey: String, source: String, mediaSession: String?): Entry {
         val view = WebView(context)
-        val profile = PlayerProfiles.open(view)
+        // 多 Profile 隔离在部分设备（如本机 WebView）不可用，直接调用会抛
+        // UnsupportedOperationException；降级为默认 profile，放弃隔离换可用。
+        val profile = if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            PlayerProfiles.open(view)
+        } else {
+            android.util.Log.w("ParkDiag", "multiProfile.unsupported fallback=default")
+            ""
+        }
         installChallengeInput(view)
         lateinit var entry: Entry
         view.visibility = View.VISIBLE
@@ -595,7 +623,8 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
             allowFileAccess = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
-        WebViewCompat.getProfile(view).cookieManager.setAcceptThirdPartyCookies(view, false)
+        if (profile.isNotEmpty()) WebViewCompat.getProfile(view).cookieManager.setAcceptThirdPartyCookies(view, false)
+        else CookieManager.getInstance().setAcceptThirdPartyCookies(view, false)
         view.addJavascriptInterface(object {
             @JavascriptInterface
             fun finish(token: String, payload: String) {
@@ -626,6 +655,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
             }
             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: android.webkit.WebResourceResponse) {
                 if (request.isForMainFrame) {
+                    android.util.Log.e("ParkDiag", "webview.http host=${request.url.host} status=${response.statusCode} main=1")
                     val key = documentKey(request.url.toString())
                     entry.documentStatuses[key] = response.statusCode
                     if (entry.navigationUrl?.let(::documentKey) == key || entry.loading) {
@@ -663,6 +693,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
                 }
             }
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (request.isForMainFrame) android.util.Log.e("ParkDiag", "webview.error host=${request.url.host} code=${error.errorCode} desc=${error.description}")
                 if (!request.isForMainFrame || (!entry.loading && !entry.refreshing)) return
                 if (entries[entry.key] !== entry || request.url.toString() != entry.navigationUrl) return
                 val refreshFailed = entry.refreshing

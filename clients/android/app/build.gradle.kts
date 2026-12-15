@@ -31,6 +31,8 @@ android {
     ndkVersion = "28.2.13676358"
     defaultConfig {
         applicationId = "com.hentaipark.hentai_park"
+        // 本地诊断包：独立包名，可与官方版和旧的 .ht2 定制包共存
+        applicationIdSuffix = ".ht3"
         minSdk = 24
         targetSdk = 36
         versionCode = packageVersion[2].toInt()

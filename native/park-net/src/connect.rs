@@ -20,7 +20,10 @@ async fn tls(io: Socket, host: &str, config: Arc<ClientConfig>) -> Result<(Socke
     let stream = TlsConnector::from(config)
         .connect(name, io)
         .await
-        .map_err(|_| Error::Tls)?;
+        .map_err(|error| {
+            crate::diag_log(&format!("tls.failed host={host} err={error:?}"));
+            Error::Tls
+        })?;
     let h2 = stream.get_ref().1.alpn_protocol() == Some(b"h2".as_slice());
     Ok((Box::new(stream), h2))
 }
@@ -164,13 +167,18 @@ async fn connect_direct_addr(
     https: bool,
     config: Arc<ClientConfig>,
 ) -> Result<(Socket, bool), Error> {
+    let host_log = host.clone();
     tokio::time::timeout(Duration::from_secs(6), async move {
         let stream = TcpStream::connect(address)
             .await
-            .map_err(|_| Error::Connection)?;
+            .map_err(|error| {
+                crate::diag_log(&format!("tcp.err host={host} addr={address} err={error:?}"));
+                Error::Connection
+            })?;
         if stream.peer_addr().map_err(|_| Error::Network)? != address {
             return Err(Error::Blocked);
         }
+        crate::diag_log(&format!("tcp.ok host={host} addr={address}"));
         let socket: Socket = Box::new(stream);
         if https {
             tls(socket, &host, config).await
@@ -179,7 +187,10 @@ async fn connect_direct_addr(
         }
     })
     .await
-    .map_err(|_| Error::Timeout)?
+    .map_err(|_| {
+        crate::diag_log(&format!("tcp.timeout host={host_log} addr={address} after=6s"));
+        Error::Timeout
+    })?
 }
 
 /// 仅原生用户配置的 AI 服务可使用本机地址，插件始终走公共地址检查。
@@ -223,6 +234,9 @@ pub(crate) async fn connect(
     if let Some(proxy) = proxy {
         let target = if let Some(ip) = pinned {
             if !matches!(policy, AddressPolicy::Model) && !public_address(ip) {
+                crate::diag_log(&format!(
+                    "policy.blocked host={host} reason=non_public addr={ip}"
+                ));
                 return Err(Error::Blocked);
             }
             SocketAddr::new(ip, port).to_string()
@@ -230,6 +244,7 @@ pub(crate) async fn connect(
             // HTTP 代理链路直接发送经策略核准的域名，避免被本地污染 DNS 阻断或篡改目标。
             // HTTPS 连接随后会在隧道内完成针对原域名的完整 TLS 证书校验。
             if !proxy_host_allowed(host, &policy) {
+                crate::diag_log(&format!("policy.blocked host={host} reason=proxy_host"));
                 return Err(Error::Blocked);
             }
             if host.contains(':') {
@@ -265,6 +280,15 @@ pub(crate) async fn connect(
             https && pinned.is_none() && matches!(url.host(), Some(url::Host::Domain(_)));
         filter_public_addresses(&mut addresses, allow_mihomo);
     }
+    crate::diag_log(&format!(
+        "dns.resolved host={host} pinned={} addrs={}",
+        pinned.is_some(),
+        addresses
+            .iter()
+            .map(|a| a.ip().to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    ));
     if addresses.is_empty() {
         return Err(Error::Blocked);
     }

@@ -244,7 +244,10 @@ impl SourceService {
                     result.push(site);
                 }
                 Err(park_runtime::Error::Cancelled) => return Err(SourceFailure::Cancelled),
-                Err(_) => result.push(json!({"key":entry.key,"unavailable":true})),
+                Err(error) => {
+                    park_net::diag_log(&format!("discovery.manifest key={} err={error:?}", entry.key));
+                    result.push(json!({"key":entry.key,"unavailable":true}))
+                }
             }
         }
         Ok(Value::Array(result).to_string())

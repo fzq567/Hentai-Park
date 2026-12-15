@@ -50,6 +50,7 @@ internal class SiteDisplayOrder {
         val sites = JSONArray(sourceCall(context, proxy) { s,r -> s.discoverySources(r) }).objects()
             .filter { it.isOrdinarySite() && !it.optBoolean("unavailable") }
         total = sites.size
+        android.util.Log.i("ParkDiag", "probe.begin sites=${sites.size}")
         val slots = Semaphore(12)
         val records = sites.map { site -> async {
             val id = site.getString("key")
@@ -57,8 +58,12 @@ internal class SiteDisplayOrder {
                 withTimeoutOrNull(8_000) {
                     val start = SystemClock.elapsedRealtime()
                     try {
-                        val args = site.entryArguments() ?: return@withTimeoutOrNull Result(1)
-                        sourceCall(context, proxy) { s,r ->
+                        val args = site.entryArguments()
+                        if (args == null) {
+                            android.util.Log.i("ParkDiag", "probe.skip site=$id reason=no_entry_feed")
+                            return@withTimeoutOrNull Result(1)
+                        }
+                        sourceCall(context, proxy, "probe") { s,r ->
                             val response = s.browse(id, BrowseMethod.FEED, args, r)
                             try {
                                 if (response.confirmation != null) Result(1)
@@ -71,13 +76,19 @@ internal class SiteDisplayOrder {
                             } finally { response.confirmation?.close() }
                         }
                     } catch (e: CancellationException) { throw e }
-                    catch (_: SourceFailure.LoginRequired) { Result(1) }
-                    catch (_: SourceFailure.Configuration) { Result(1) }
-                    catch (_: SourceFailure.Cancelled) { Result(1) }
-                    catch (_: SourceFailure.ConfirmationRequired) { Result(1) }
-                    catch (_: SourceFailure.Unsupported) { Result(1) }
-                    catch (error: Exception) { RuntimeJournal.sourceFailure(RuntimeJournal.Event.SourceProbe, error); Result(2) }
-                } ?: Result(2).also { RuntimeJournal.record(RuntimeJournal.Event.SourceProbe, RuntimeJournal.Code.TIMEOUT) }
+                    catch (_: SourceFailure.LoginRequired) { android.util.Log.i("ParkDiag", "probe.need site=$id reason=login"); Result(1) }
+                    catch (_: SourceFailure.Configuration) { android.util.Log.i("ParkDiag", "probe.need site=$id reason=config"); Result(1) }
+                    catch (_: SourceFailure.Cancelled) { android.util.Log.i("ParkDiag", "probe.need site=$id reason=cancelled"); Result(1) }
+                    catch (_: SourceFailure.ConfirmationRequired) { android.util.Log.i("ParkDiag", "probe.need site=$id reason=confirmation"); Result(1) }
+                    catch (_: SourceFailure.Unsupported) { android.util.Log.i("ParkDiag", "probe.need site=$id reason=unsupported"); Result(1) }
+                    catch (error: Exception) {
+                        android.util.Log.e("ParkDiag", "probe.fail site=$id elapsed=${SystemClock.elapsedRealtime() - start}ms ${error.diagText()}")
+                        RuntimeJournal.sourceFailure(RuntimeJournal.Event.SourceProbe, error); Result(2)
+                    }
+                } ?: Result(2).also {
+                    android.util.Log.e("ParkDiag", "probe.timeout site=$id after=8s")
+                    RuntimeJournal.record(RuntimeJournal.Event.SourceProbe, RuntimeJournal.Code.TIMEOUT)
+                }
             }
             done++
             id to value

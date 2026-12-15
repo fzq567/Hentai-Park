@@ -75,6 +75,7 @@ pub(crate) fn site_headers(settings: &Value) -> Result<HeaderMap, Error> {
 
 impl From<park_net::Error> for Error {
     fn from(value: park_net::Error) -> Self {
+        park_net::diag_log(&format!("park_net::Error={value:?}"));
         match value {
             park_net::Error::Blocked
             | park_net::Error::FirewallBlocked
@@ -243,6 +244,7 @@ impl NativeHost {
             Duration::from_millis(args["timeout"].as_u64().unwrap_or(30_000)).min(call.remaining());
         let read_only_text =
             args["readOnly"] == true && args["body"].is_string() && args["bodyBase64"].is_null();
+        let target = req.url.host_str().unwrap_or("-").to_owned();
         let response = self
             .io
             .block_on(self.transport.execute_plugin_query(
@@ -256,6 +258,10 @@ impl NativeHost {
                 read_only_text,
             ))
             .inspect_err(|error| {
+                park_net::diag_log(&format!(
+                    "http.err host={target} domains={} err={error:?}",
+                    self.domains.len()
+                ));
                 // TLS errors become NETWORK at the plugin boundary. Do not allow
                 // a page retry to turn a certificate failure into another request.
                 if matches!(error, park_net::Error::Tls) {

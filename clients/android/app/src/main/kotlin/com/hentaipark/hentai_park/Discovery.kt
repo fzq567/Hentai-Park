@@ -56,7 +56,9 @@ internal fun JSONObject.hasMetadataFor(domain: String): Boolean {
     return (0 until categories.length()).any { categories.optString(it) == domain }
 }
 
-internal fun sourceMessage(e: Exception) = when (e) {
+internal fun sourceMessage(e: Exception): String {
+    android.util.Log.w("ParkDiag", "sourceMessage ${e.diagText()}")
+    return when (e) {
     is SourceFailure.ConfirmationRequired -> "站点需要在浏览器中确认后访问"
     is SourceFailure.FirewallBlocked -> "站点拒绝了当前网络的访问，请更换网络或代理后重试"
     is SourceFailure.AccessDenied -> "访问受限，请在原站检查权限"
@@ -69,6 +71,7 @@ internal fun sourceMessage(e: Exception) = when (e) {
     is SourceFailure.LoginRequired -> "这个站点需要登录后才能浏览"
     is ManualReadDismissed -> if (e.reviewed) "请核对原站操作结果" else "已取消"
     else -> "站点加载失败，请重试"
+    }
 }
 
 @Composable
@@ -150,9 +153,9 @@ internal fun Discovery(store: ProgressStore, prefs: ReaderPreferences, initialSo
     LaunchedEffect(attempt) {
         if (initialSource != null) return@LaunchedEffect
         failed = false
-        try { sources = JSONArray(sourceCall(context, prefs.proxy) { s,r -> s.discoverySources(r) }).objects() }
+        try { sources = JSONArray(sourceCall(context, prefs.proxy, "discoverySources") { s,r -> s.discoverySources(r) }).objects() }
         catch (e: CancellationException) { throw e }
-        catch (_: Exception) { failed = true }
+        catch (e: Exception) { android.util.Log.e("ParkDiag", "discoverySources failed ${e.diagText()}"); failed = true }
     }
     var readerToolbar by remember { mutableStateOf(false) }
     val changeToolbar=remember { { active:Boolean -> readerToolbar=active } }
