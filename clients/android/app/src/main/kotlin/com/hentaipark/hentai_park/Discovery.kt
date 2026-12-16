@@ -67,6 +67,9 @@ internal fun sourceMessage(e: Exception) = when (e) {
     is SourceFailure.Parse -> "站点返回了无效结果"
     is SourceFailure.Configuration -> "请求参数无效"
     is SourceFailure.LoginRequired -> "这个站点需要登录后才能浏览"
+    is SourceFailure.Unsupported -> "当前设备或环境不支持此站点所需的加载方式"
+    is SourceFailure.Unavailable -> "站点服务暂时不可用，请稍后重试"
+    is SourceFailure.Storage -> "本地存储读写失败，请重试"
     is ManualReadDismissed -> if (e.reviewed) "请核对原站操作结果" else "已取消"
     else -> "站点加载失败，请重试"
 }

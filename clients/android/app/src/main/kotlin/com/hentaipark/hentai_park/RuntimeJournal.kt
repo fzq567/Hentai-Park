@@ -29,6 +29,10 @@ internal object RuntimeJournal {
     private const val MERGE_WINDOW_MS = 60_000L
     private const val MAX_ELAPSED_MS = 600_000L
     private const val MAX_BYTES = 4_294_967_295L
+    private const val SOURCE_FAILURE_MATCH_MS = 10_000L
+    private const val MAX_REPORT_PLUGINS = 12
+
+    private data class SourceFailureNotice(val action: String, val code: Code?, val time: Long)
 
     internal enum class Level { NORMAL, DEBUG }
 
@@ -167,6 +171,7 @@ internal object RuntimeJournal {
     private var pendingBytes = 0
     private var flushScheduled = false
     private val sourceStates = HashMap<String, String>()
+    private val sourceFailureNotices = ArrayDeque<SourceFailureNotice>()
 
     private val preferences get() = AtomicFile(File(root, "log_preferences.json"))
     private fun log(index: Int) = File(root, if (index == 0) "logs/runtime.log" else "logs/runtime.log.$index")
@@ -178,6 +183,7 @@ internal object RuntimeJournal {
         if (initialized) return
         try {
             root = File(context.filesDir, "park")
+            val startedAt = now()
             val (stored, recovered) = readPreferences()
             val persistent = stored.optBoolean("persistent")
             val next = stored.optBoolean("debugNextLaunch")
@@ -190,9 +196,11 @@ internal object RuntimeJournal {
             val persistentAtStart = persistent
             worker.execute {
                 runCatching {
+                    if (recovered) enqueueLocked(Entry(startedAt, Event.LogRecovered, messageKey = "log_recovery"))
+                    enqueueLocked(Entry(startedAt, Event.Started))
+                    // 启动事件先落盘，再重写存量日志，避免大历史清理阻塞启动日志并造成时间顺序倒挂。
+                    flushLocked()
                     if (persistentAtStart) sanitizeExistingLocked()
-                    if (recovered) enqueueLocked(Entry(now(), Event.LogRecovered, messageKey = "log_recovery"))
-                    enqueueLocked(Entry(now(), Event.Started))
                 }
             }
         } catch (_: Throwable) {
@@ -397,7 +405,53 @@ internal object RuntimeJournal {
             Event.SourceHost -> "source_failed"
             else -> if (code == Code.NETWORK || code == Code.TIMEOUT) "network_failed" else "source_failed"
         }
-        enqueue(Entry(now(), event, code = code, reason = reason, type = errorType(error), messageKey = messageKey))
+        val entry = Entry(now(), event, code = code, reason = reason, type = errorType(error), messageKey = messageKey)
+        if (!initialized) return
+        val action = when (event) {
+            Event.SourceFeed, Event.SourceProbe -> "feed"
+            Event.SourceSearch -> "search"
+            Event.SourceDetail -> "detail"
+            else -> null
+        }
+        try {
+            worker.execute {
+                runCatching {
+                    // 同一次站点调用失败已由 Rust 的 source_call failure 记录（含 site/action/host/transport/requestId），
+                    // 旧 UI 兜底事件不再重复写入；仅对没有对应 source_call 的失败补记旧事件。
+                    if (action != null && consumeSourceFailureNotice(action, code, entry.time)) return@runCatching
+                    enqueueLocked(entry)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun consumeSourceFailureNotice(action: String, code: Code?, time: Long): Boolean {
+        while (sourceFailureNotices.isNotEmpty() &&
+            kotlin.math.abs(sourceFailureNotices.first().time - time) > SOURCE_FAILURE_MATCH_MS) {
+            sourceFailureNotices.removeFirst()
+        }
+        val index = sourceFailureNotices.indexOfFirst { notice ->
+            notice.action == action && notice.code == code &&
+                kotlin.math.abs(notice.time - time) <= SOURCE_FAILURE_MATCH_MS
+        }
+        if (index < 0) return false
+        sourceFailureNotices.removeAt(index)
+        return true
+    }
+
+    private fun errorTypeForCode(code: Code): ErrorType = when (code) {
+        Code.NETWORK -> ErrorType.NETWORK
+        Code.TIMEOUT -> ErrorType.TIMEOUT
+        Code.BLOCKED, Code.CONFIRM_REQUIRED, Code.LIMIT -> ErrorType.POLICY
+        Code.CONFIG -> ErrorType.CONFIG
+        Code.AUTH -> ErrorType.AUTH
+        Code.PARSE -> ErrorType.PARSE
+        Code.UNSUPPORTED -> ErrorType.UNSUPPORTED
+        Code.STORAGE -> ErrorType.STORAGE
+        Code.UNAVAILABLE -> ErrorType.UNAVAILABLE
+        Code.CANCELLED -> ErrorType.CANCELLED
+        else -> ErrorType.UNKNOWN
     }
 
     private fun errorCode(error: Throwable): Code = when (error) {
@@ -507,8 +561,12 @@ internal object RuntimeJournal {
                 val cacheHit = parseCacheHit(obj.optString("cacheHit"))
                 val attempt = optInt(obj, "attempt", 0, 9)
                 val retry = obj.optBoolean("retry", false) || (attempt != null && attempt > 0)
-                val type = parseType(obj.optString("type"))
-                val messageKey = obj.optString("messageKey").takeIf { it in messageKeys }
+                val parsedType = parseType(obj.optString("type"))
+                val parsedMessageKey = obj.optString("messageKey").takeIf { it in messageKeys }
+                val type = parsedType ?: if (outcome == "failure") code?.let(::errorTypeForCode) else null
+                val messageKey = parsedMessageKey ?: if (outcome == "failure") {
+                    if (code == Code.NETWORK || code == Code.TIMEOUT) "network_failed" else "source_failed"
+                } else null
                 if (retry) {
                     enqueueLocked(
                         Entry(
@@ -530,6 +588,12 @@ internal object RuntimeJournal {
                     "failure" -> {
                         enqueueLocked(entry(Event.SourceCallFailure))
                         sourceStates[key] = "failure"
+                        val observedAt = now()
+                        sourceFailureNotices.addLast(SourceFailureNotice(action, code, observedAt))
+                        while (sourceFailureNotices.isNotEmpty() &&
+                            observedAt - sourceFailureNotices.first().time > SOURCE_FAILURE_MATCH_MS) {
+                            sourceFailureNotices.removeFirst()
+                        }
                     }
                     "empty" -> {
                         if (previous != "empty") enqueueLocked(entry(Event.SourceCallEmpty))
@@ -757,6 +821,26 @@ internal object RuntimeJournal {
         readNewestFirst(null) { entry ->
             out.append(format(entry, redacted)).append('\n')
         }
+    }
+
+    /** 报告中涉及的插件：只取日志条目里出现过的 site，不枚举全部已安装插件。 */
+    suspend fun relatedSites(limit: Int? = null): List<String> = withContext(dispatcher) {
+        flushLocked()
+        val cap = limit?.coerceIn(1, MAX_RECENT)
+        val sites = LinkedHashSet<String>()
+        readNewestFirst(cap) { entry -> entry.site?.let(sites::add) }
+        sites.toList()
+    }
+
+    /** 报告头插件行：脱敏模式不列插件名；普通模式只列日志涉及的插件并按条数封顶。 */
+    fun pluginSummary(redacted: Boolean, related: List<String>, versions: Map<String, String>): String {
+        if (redacted || related.isEmpty()) return "-"
+        val shown = related.take(MAX_REPORT_PLUGINS).map { key ->
+            val version = versions[key]?.takeIf { it.isNotBlank() }
+            if (version == null) key else "$key@$version"
+        }.toMutableList()
+        if (related.size > MAX_REPORT_PLUGINS) shown.add("+${related.size - MAX_REPORT_PLUGINS}")
+        return shown.joinToString(", ")
     }
 
     suspend fun flush() = withContext(dispatcher) { flushLocked() }

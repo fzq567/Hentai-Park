@@ -47,40 +47,44 @@ private suspend fun nativeCrashLines(context: Context): List<String> {
     return lines
 }
 
-private suspend fun pluginVersions(context: Context, prefs: ReaderPreferences): List<String> {
+private suspend fun pluginVersions(context: Context, prefs: ReaderPreferences, related: List<String>): Map<String, String> {
+    if (related.isEmpty()) return emptyMap()
     return try {
+        val wanted = related.toSet()
         val raw = sourceCall(context, prefs.proxy) { service, request -> service.pluginRegistry(request) }
-        val rows = JSONObject(raw).optJSONArray("sources") ?: return emptyList()
-        (0 until rows.length()).mapNotNull { index ->
-            val row = rows.optJSONObject(index) ?: return@mapNotNull null
-            val key = row.optString("key").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val version = row.optString("version").takeIf { it.isNotBlank() }
-            if (version == null) key else "$key@$version"
-        }.sorted()
+        val rows = JSONObject(raw).optJSONArray("sources") ?: return emptyMap()
+        val result = HashMap<String, String>()
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index) ?: continue
+            val key = row.optString("key").takeIf { it.isNotBlank() } ?: continue
+            if (key in wanted) result[key] = row.optString("version")
+        }
+        result
     } catch (cancel: CancellationException) {
         throw cancel
     } catch (_: Exception) {
-        emptyList()
+        emptyMap()
     }
 }
 
-/** 报告头部：应用版本、代理是否设置、插件版本；脱敏模式隐藏系统详细版本与 host 字段。 */
-private suspend fun reportHeader(context: Context, prefs: ReaderPreferences, redacted: Boolean): String {
+/** 报告头部：应用版本、代理是否设置、日志涉及的插件版本；脱敏模式隐藏系统详细版本、host 与插件名。 */
+private suspend fun reportHeader(context: Context, prefs: ReaderPreferences, redacted: Boolean, related: List<String>): String {
     val info = context.packageManager.getPackageInfo(context.packageName, 0)
     val versionName = info.versionName.orEmpty()
     val versionCode = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
     val platform = if (redacted) "Android" else "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
-    val plugins = pluginVersions(context, prefs)
+    val plugins = if (redacted) emptyMap() else pluginVersions(context, prefs, related)
     return buildString {
         appendLine("HentaiPark $versionName ($versionCode)")
         appendLine(platform)
         appendLine("ProxyConfigured: ${prefs.proxy.isNotBlank()}")
-        appendLine("Plugins: ${if (plugins.isEmpty()) "-" else plugins.joinToString(", ")}")
+        appendLine("Plugins: ${RuntimeJournal.pluginSummary(redacted, related, plugins)}")
     }
 }
 
 private suspend fun diagnosticReport(context: Context, prefs: ReaderPreferences, redacted: Boolean): String {
-    val header = reportHeader(context, prefs, redacted)
+    val related = RuntimeJournal.relatedSites(2000)
+    val header = reportHeader(context, prefs, redacted, related)
     val recent = RuntimeJournal.recent(2000, redacted)
     val native = nativeCrashLines(context)
     return buildString {
@@ -88,6 +92,30 @@ private suspend fun diagnosticReport(context: Context, prefs: ReaderPreferences,
         for (line in recent) append(line).append('\n')
         for (line in native) append(line).append('\n')
     }.trimEnd()
+}
+
+internal suspend fun exportDiagnosticReport(context: Context, prefs: ReaderPreferences) {
+    val redacted = prefs.redactedLogs
+    val related = RuntimeJournal.relatedSites(null)
+    val header = reportHeader(context, prefs, redacted, related)
+    val crashes = nativeCrashLines(context)
+    val uri = withContext(Dispatchers.IO) {
+        ExportFileProvider.shareDiagnostic(context) { writer ->
+            writer.write(header)
+            runBlocking { RuntimeJournal.exportLines(redacted, writer) }
+            for (line in crashes) {
+                writer.write(line)
+                writer.write("\n")
+            }
+        }
+    }
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        clipData = ClipData.newUri(context.contentResolver, "hentaipark_log.txt", uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(intent, prefs.tr("导出诊断日志")))
 }
 
 @Composable
@@ -125,28 +153,7 @@ internal fun RuntimeLogPage(prefs: ReaderPreferences, dismiss: () -> Unit) {
             ParkTool(prefs.tr("刷新"), R.drawable.refresh_action, enabled = !busy) { revision++ }
             val displayed = report
             ParkTool(prefs.tr("导出诊断日志"), R.drawable.settings_backup, enabled = !busy && displayed != null) {
-                if (displayed != null) action {
-                    val redacted = prefs.redactedLogs
-                    val header = reportHeader(context, prefs, redacted)
-                    val crashes = nativeCrashLines(context)
-                    val uri = withContext(Dispatchers.IO) {
-                        ExportFileProvider.shareDiagnostic(context) { writer ->
-                            writer.write(header)
-                            runBlocking { RuntimeJournal.exportLines(redacted, writer) }
-                            for (line in crashes) {
-                                writer.write(line)
-                                writer.write("\n")
-                            }
-                        }
-                    }
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_STREAM, uri)
-                        clipData = ClipData.newUri(context.contentResolver, "hentaipark_log.txt", uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    context.startActivity(Intent.createChooser(intent, prefs.tr("导出诊断日志")))
-                }
+                if (displayed != null) action { exportDiagnosticReport(context, prefs) }
             }
         }
         SettingsGroup {

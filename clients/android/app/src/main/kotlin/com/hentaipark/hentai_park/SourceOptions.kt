@@ -274,34 +274,64 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
 
 @Composable
 internal fun SourceReadFailure(source:String,reason:String,prefs:ReaderPreferences,retry:()->Unit){
-    if(reason=="网络连接失败") {
-        var network by rememberSaveable {mutableStateOf(false)}
-        val scope=rememberCoroutineScope()
-        var writing by remember { mutableStateOf(false) }
-        var error by remember { mutableStateOf<String?>(null) }
-        Failure(reason,prefs::tr,retry)
-        TextButton(onClick={network=true}){Text(prefs.tr("网络设置"))}
-        if(network) AlertDialog(onDismissRequest={if(!writing) network=false},title={Text(prefs.tr("网络设置"))},text={Column {
-            NetworkSettingsFields(prefs,!writing,{error="代理地址格式无效，请填写主机:端口"}){write->
-                if(!writing) {
-                    writing=true
-                    scope.launch {try {write();error=null} catch(e:CancellationException){throw e}
-                        catch(_:Exception){error="保存失败，请重试"} finally{writing=false}}
-                }
-            }
-            error?.let{Text(prefs.tr(it))}
-        }},confirmButton={TextButton(enabled=!writing,onClick={network=false}){Text(prefs.tr("返回"))}})
+    var showLogs by rememberSaveable { mutableStateOf(false) }
+    if (showLogs) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = { showLogs = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(Modifier.fillMaxSize()) { RuntimeLogPage(prefs) { showLogs = false } }
+        }
         return
     }
-    if(reason!="这个站点需要登录后才能浏览"){
-        Failure(reason,prefs::tr,retry);return
+    if(reason=="这个站点需要登录后才能浏览"){
+        var login by remember {mutableStateOf(false)}
+        Text(prefs.tr(reason))
+        TextButton(onClick={login=true}){Text(prefs.tr("去登录"))}
+        if(login)androidx.compose.ui.window.Dialog(onDismissRequest={login=false}){
+            Surface(shape=MaterialTheme.shapes.large){
+                SourceOptions(source,prefs,onSignedIn={login=false;retry()}){login=false}
+            }
+        }
+        return
     }
-    var login by remember {mutableStateOf(false)}
-    Text(prefs.tr(reason))
-    TextButton(onClick={login=true}){Text(prefs.tr("去登录"))}
-    if(login)androidx.compose.ui.window.Dialog(onDismissRequest={login=false}){
-        Surface(shape=MaterialTheme.shapes.large){
-            SourceOptions(source,prefs,onSignedIn={login=false;retry()}){login=false}
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var network by rememberSaveable { mutableStateOf(false) }
+    var writing by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var exporting by remember { mutableStateOf(false) }
+    var exportError by remember { mutableStateOf<String?>(null) }
+    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center,
+        horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+        Text(prefs.tr(reason))
+        Text(prefs.tr("诊断日志只包含错误代码、网络原因和目标主机，不包含账号、内容或路径"),
+            style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = retry) { Text(prefs.tr("重试")) }
+        Row(horizontalArrangement = Arrangement.Center) {
+            TextButton(onClick = { showLogs = true }) { Text(prefs.tr("查看运行日志")) }
+            TextButton(enabled = !exporting, onClick = {
+                if (exporting) return@TextButton
+                exporting = true
+                scope.launch {
+                    try { exportDiagnosticReport(context, prefs); exportError = null }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { exportError = "日志导出失败" }
+                    finally { exporting = false }
+                }
+            }) { Text(prefs.tr("导出诊断日志")) }
+        }
+        exportError?.let { Text(prefs.tr(it), color = MaterialTheme.colorScheme.error) }
+        if(reason=="网络连接失败") {
+            TextButton(onClick={network=true}){Text(prefs.tr("网络设置"))}
+            if(network) AlertDialog(onDismissRequest={if(!writing) network=false},title={Text(prefs.tr("网络设置"))},text={Column {
+                NetworkSettingsFields(prefs,!writing,{error="代理地址格式无效，请填写主机:端口"}){write->
+                    if(!writing) {
+                        writing=true
+                        scope.launch {try {write();error=null} catch(e:CancellationException){throw e}
+                            catch(_:Exception){error="保存失败，请重试"} finally{writing=false}}
+                    }
+                }
+                error?.let{Text(prefs.tr(it))}
+            }},confirmButton={TextButton(enabled=!writing,onClick={network=false}){Text(prefs.tr("返回"))}})
         }
     }
 }

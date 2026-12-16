@@ -2228,5 +2228,10 @@
   "确认应用锁 PIN": "Confirmar PIN de bloqueo",
   "应用锁需要设置 PIN": "Configura primero un PIN de bloqueo",
   "后台自动锁定（秒）": "Bloqueo automático en segundo plano (segundos)",
-  "PIN 不正确": "PIN incorrecto"
+  "PIN 不正确": "PIN incorrecto",
+  "当前设备或环境不支持此站点所需的加载方式": "El método de carga de este sitio no es compatible con este dispositivo o entorno.",
+  "站点服务暂时不可用，请稍后重试": "El servicio del sitio no está disponible temporalmente. Inténtalo de nuevo más tarde.",
+  "本地存储读写失败，请重试": "No se pudo leer o escribir en el almacenamiento local. Inténtalo de nuevo.",
+  "查看运行日志": "Ver registro de actividad",
+  "诊断日志只包含错误代码、网络原因和目标主机，不包含账号、内容或路径": "Los registros de diagnóstico solo incluyen códigos de error, causas de red y hosts; nunca cuentas, contenido ni rutas."
 }

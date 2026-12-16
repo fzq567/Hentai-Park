@@ -2228,5 +2228,10 @@
   "确认应用锁 PIN": "Confirm app lock PIN",
   "应用锁需要设置 PIN": "Set an app lock PIN first",
   "后台自动锁定（秒）": "Background auto-lock (seconds)",
-  "PIN 不正确": "Incorrect PIN"
+  "PIN 不正确": "Incorrect PIN",
+  "当前设备或环境不支持此站点所需的加载方式": "This site's loading method isn't supported on this device or environment.",
+  "站点服务暂时不可用，请稍后重试": "The site service is temporarily unavailable. Try again later.",
+  "本地存储读写失败，请重试": "Couldn't read or write local storage. Try again.",
+  "查看运行日志": "View activity log",
+  "诊断日志只包含错误代码、网络原因和目标主机，不包含账号、内容或路径": "Diagnostic logs include only error codes, network reasons and hosts, never accounts, content or paths."
 }
