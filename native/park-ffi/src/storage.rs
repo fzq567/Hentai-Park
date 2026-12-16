@@ -135,6 +135,28 @@ impl ProgressStore {
     }
 }
 
+/// 首次安装判定只忽略应用自身运行日志留下的痕迹，任何其它已有文件仍视为旧数据目录。
+/// 运行日志按规范在书库数据库之前写入 `park/logs/`，偏好文件用 AtomicFile 可能留下 .new/.bak。
+fn only_log_artifacts(root: &Path) -> Result<bool> {
+    let entries = root.read_dir().map_err(|_| StorageError::IoFailure)?;
+    for entry in entries {
+        let entry = entry.map_err(|_| StorageError::IoFailure)?;
+        let ignored = matches!(
+            entry.file_name().to_str(),
+            Some(
+                "logs"
+                    | "log_preferences.json"
+                    | "log_preferences.json.new"
+                    | "log_preferences.json.bak"
+            )
+        );
+        if !ignored {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 impl ProgressStore {
     fn open_library_inner(
         support_directory: String,
@@ -155,8 +177,7 @@ impl ProgressStore {
                 }
             }
             std::fs::create_dir_all(&root).map_err(|_| StorageError::IoFailure)?;
-            let mut entries = root.read_dir().map_err(|_| StorageError::IoFailure)?;
-            if entries.next().is_some() {
+            if !only_log_artifacts(&root)? {
                 return Self::open_existing(support_directory, browser);
             }
             let temp =
@@ -288,5 +309,80 @@ impl ProgressStore {
         Ok(self
             .ledger
             .save_position(position, &|| request.cancelled.is_cancelled())?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn seed_journal_logs(support: &Path) {
+        let park = support.join("park");
+        fs::create_dir_all(park.join("logs")).unwrap();
+        fs::write(
+            park.join("logs/runtime.log"),
+            "{\"time\":\"2026-12-16T03:00:00.000Z\",\"fields\":{\"event\":\"session\",\"outcome\":\"started\"}}\n",
+        )
+        .unwrap();
+        fs::write(
+            park.join("log_preferences.json"),
+            "{\"persistent\":false,\"debugNextLaunch\":false}",
+        )
+        .unwrap();
+    }
+
+    /// 空 files/park 先被 RuntimeJournal 写入日志后，首次建库仍必须成功。
+    #[test]
+    fn fresh_install_after_runtime_journal_logs() {
+        // Android 在开库前由 StorageKey 注入密钥；测试用固定 32 字节密钥走同一迁移路径。
+        set_private_storage_key(vec![7u8; 32]).expect("test storage key");
+        let external = std::env::var_os("PARK_FRESH_FIXTURE_SUPPORT").map(PathBuf::from);
+        let temp;
+        let support = match external {
+            Some(path) => {
+                assert!(
+                    path.join("park/logs/runtime.log").is_file(),
+                    "fixture must contain RuntimeJournal logs/runtime.log"
+                );
+                assert!(
+                    !path.join("park/park.db").exists(),
+                    "fixture must not contain park.db yet"
+                );
+                path
+            }
+            None => {
+                temp = tempfile::tempdir().unwrap();
+                seed_journal_logs(temp.path());
+                temp.path().to_path_buf()
+            }
+        };
+        let store = ProgressStore::open_library(support.to_string_lossy().into_owned())
+            .expect("fresh install with only runtime journal logs must create database");
+        assert!(support.join("park/park.db").is_file());
+        assert!(
+            support.join("park/logs/runtime.log").is_file(),
+            "startup logs must not be removed while creating the database"
+        );
+        let request = Request::new();
+        store
+            .snapshot(request)
+            .expect("newly created database must be readable");
+        drop(store);
+    }
+
+    /// 旧目录中只要存在任何非日志文件，缺失 park.db 时仍不得用空库覆盖。
+    #[test]
+    fn existing_non_log_data_still_requires_recovery() {
+        let workspace = tempfile::tempdir().unwrap();
+        let support = workspace.path();
+        seed_journal_logs(support);
+        fs::write(support.join("park/settings.json"), "{}").unwrap();
+        let error = ProgressStore::open_library(support.to_string_lossy().into_owned())
+            .err()
+            .expect("non-log files must keep the missing-database error");
+        assert!(matches!(error, StorageError::MissingDatabase));
+        assert!(!support.join("park/park.db").exists());
     }
 }

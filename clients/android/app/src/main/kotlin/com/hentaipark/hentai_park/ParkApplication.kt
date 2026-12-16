@@ -1,6 +1,8 @@
 package com.hentaipark.hentai_park
 
+import android.app.Activity
 import android.app.Application
+import android.os.Bundle
 import androidx.media3.common.util.Log
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -8,7 +10,27 @@ class ParkApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         NativeCrashLog.install(this)
+        // 在书库数据库和插件初始化之前消费“仅下次开启”的 debug 标志并开始记录启动步骤。
         RuntimeJournal.start(this)
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            private var started = 0
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityStarted(activity: Activity) {
+                if (started == 0) RuntimeJournal.appForeground()
+                started++
+            }
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) {
+                started = (started - 1).coerceAtLeast(0)
+                if (started == 0) {
+                    RuntimeJournal.appBackground()
+                    RuntimeJournal.requestFlush()
+                }
+            }
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        })
         // 默认日志会拼接完整的异常栈、媒体地址和本地路径。
         Log.setLogger(object : Log.Logger {
             private val playerEvent = Regex("^(Init|Release) ([a-f0-9]{1,8}) \\[")

@@ -101,6 +101,7 @@ pub struct NativeHost {
     session: Session,
     transport: Arc<Transport>,
     browser: Option<Arc<dyn BrowserTransport>>,
+    diagnostics: Option<crate::SharedDiagnosticSink>,
     io: tokio::runtime::Runtime,
 }
 impl NativeHost {
@@ -167,11 +168,18 @@ impl NativeHost {
             session,
             transport,
             browser,
+            diagnostics: None,
             io,
         })
     }
     pub(crate) fn with_confirmation(mut self, confirmation: Value) -> Self {
         self.confirmation = confirmation;
+        self
+    }
+
+    /// 注入宿主诊断出口，用于回传插件 this.log 与其它白名单诊断事件。
+    pub fn with_diagnostics(mut self, sink: Option<crate::SharedDiagnosticSink>) -> Self {
+        self.diagnostics = sink;
         self
     }
     pub fn snapshot(&self) -> Value {
@@ -610,6 +618,18 @@ impl Capabilities for NativeHost {
                 self.state
                     .borrow_mut()
                     .persist(args.get("data").cloned().ok_or(Error::Config)?, call)?;
+                Ok(Value::Null)
+            }
+            "log" => {
+                // 插件 this.log 的字段白名单由宿主强制筛选，忽略多余字段与自由文本。
+                if let Some(sink) = &self.diagnostics {
+                    let level = args["level"].as_str().unwrap_or("info");
+                    if let Some(event) =
+                        crate::diagnostics::plugin_log_event(&self.owner, level, &args["fields"])
+                    {
+                        sink.event(event);
+                    }
+                }
                 Ok(Value::Null)
             }
             "cookies" => {

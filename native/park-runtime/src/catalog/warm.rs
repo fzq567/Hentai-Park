@@ -24,6 +24,7 @@ pub(super) struct OpenSpec {
     pub(super) transport: Arc<Transport>,
     pub(super) generation: Option<String>,
     pub(super) browser: Option<Arc<dyn BrowserTransport>>,
+    pub(super) diagnostics: Option<crate::SharedDiagnosticSink>,
     pub(super) polyfills: String,
     pub(super) script: String,
 }
@@ -104,7 +105,8 @@ impl WarmPool {
                 open.generation.as_deref(),
                 open.browser.clone(),
             )?
-            .with_confirmation(open.confirmation.clone()),
+            .with_confirmation(open.confirmation.clone())
+            .with_diagnostics(open.diagnostics.clone()),
         );
         let mut engine = SourceRuntime::open(
             &open.key,
@@ -278,6 +280,7 @@ impl WarmPool {
             transport: open.transport.clone(),
             generation: open.generation.clone(),
             browser: open.browser.clone(),
+            diagnostics: open.diagnostics.clone(),
             polyfills: open.polyfills.clone(),
             script: open.script.clone(),
         };
@@ -353,7 +356,10 @@ fn worker_main(
                     open.generation.as_deref(),
                     open.browser.clone(),
                 )
-                .map(|host| host.with_confirmation(open.confirmation.clone()))
+                .map(|host| {
+                    host.with_confirmation(open.confirmation.clone())
+                        .with_diagnostics(open.diagnostics.clone())
+                })
                 .and_then(|host| {
                     let host = Rc::new(host);
                     SourceRuntime::open(

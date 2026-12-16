@@ -15,16 +15,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
-private suspend fun diagnosticReport(context: Context, redacted: Boolean): String {
-    val recent = RuntimeJournal.recent()
+private suspend fun nativeCrashLines(context: Context): List<String> {
     val native = suspendCancellableCoroutine<List<Map<String, Any?>>> { continuation ->
         NativeCrashLog.read(context) { rows, error ->
             if (continuation.isActive) {
@@ -32,17 +34,59 @@ private suspend fun diagnosticReport(context: Context, redacted: Boolean): Strin
             }
         }
     }
-    return buildString {
-        appendLine(if (redacted) "Android" else "Android API ${Build.VERSION.SDK_INT}")
-        for (line in recent) appendLine(line)
-        for (record in native) {
-            val fields = record["fields"] as? Map<*, *> ?: continue
-            append(record["time"])
-            for (key in listOf("event", "reason", "type", "exitStatus", "library")) {
-                fields[key]?.let { append(" $key=$it") }
-            }
-            appendLine()
+    val lines = ArrayList<String>()
+    for (record in native) {
+        val fields = record["fields"] as? Map<*, *> ?: continue
+        val line = StringBuilder()
+        line.append(record["time"])
+        for (key in listOf("event", "reason", "type", "exitStatus", "library")) {
+            fields[key]?.let { line.append(' ').append(key).append('=').append(it) }
         }
+        lines.add(line.toString())
+    }
+    return lines
+}
+
+private suspend fun pluginVersions(context: Context, prefs: ReaderPreferences): List<String> {
+    return try {
+        val raw = sourceCall(context, prefs.proxy) { service, request -> service.pluginRegistry(request) }
+        val rows = JSONObject(raw).optJSONArray("sources") ?: return emptyList()
+        (0 until rows.length()).mapNotNull { index ->
+            val row = rows.optJSONObject(index) ?: return@mapNotNull null
+            val key = row.optString("key").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val version = row.optString("version").takeIf { it.isNotBlank() }
+            if (version == null) key else "$key@$version"
+        }.sorted()
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (_: Exception) {
+        emptyList()
+    }
+}
+
+/** 报告头部：应用版本、代理是否设置、插件版本；脱敏模式隐藏系统详细版本与 host 字段。 */
+private suspend fun reportHeader(context: Context, prefs: ReaderPreferences, redacted: Boolean): String {
+    val info = context.packageManager.getPackageInfo(context.packageName, 0)
+    val versionName = info.versionName.orEmpty()
+    val versionCode = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+    val platform = if (redacted) "Android" else "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+    val plugins = pluginVersions(context, prefs)
+    return buildString {
+        appendLine("HentaiPark $versionName ($versionCode)")
+        appendLine(platform)
+        appendLine("ProxyConfigured: ${prefs.proxy.isNotBlank()}")
+        appendLine("Plugins: ${if (plugins.isEmpty()) "-" else plugins.joinToString(", ")}")
+    }
+}
+
+private suspend fun diagnosticReport(context: Context, prefs: ReaderPreferences, redacted: Boolean): String {
+    val header = reportHeader(context, prefs, redacted)
+    val recent = RuntimeJournal.recent(2000, redacted)
+    val native = nativeCrashLines(context)
+    return buildString {
+        append(header)
+        for (line in recent) append(line).append('\n')
+        for (line in native) append(line).append('\n')
     }.trimEnd()
 }
 
@@ -70,7 +114,7 @@ internal fun RuntimeLogPage(prefs: ReaderPreferences, dismiss: () -> Unit) {
         report = null
         try {
             options = RuntimeJournal.options()
-            report = diagnosticReport(context, prefs.redactedLogs)
+            report = diagnosticReport(context, prefs, prefs.redactedLogs)
             error = null
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { error = "日志读取失败" }
@@ -82,7 +126,19 @@ internal fun RuntimeLogPage(prefs: ReaderPreferences, dismiss: () -> Unit) {
             val displayed = report
             ParkTool(prefs.tr("导出诊断日志"), R.drawable.settings_backup, enabled = !busy && displayed != null) {
                 if (displayed != null) action {
-                    val uri = withContext(Dispatchers.IO) { ExportFileProvider.shareDiagnostic(context, displayed) }
+                    val redacted = prefs.redactedLogs
+                    val header = reportHeader(context, prefs, redacted)
+                    val crashes = nativeCrashLines(context)
+                    val uri = withContext(Dispatchers.IO) {
+                        ExportFileProvider.shareDiagnostic(context) { writer ->
+                            writer.write(header)
+                            runBlocking { RuntimeJournal.exportLines(redacted, writer) }
+                            for (line in crashes) {
+                                writer.write(line)
+                                writer.write("\n")
+                            }
+                        }
+                    }
                     val intent = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
                         putExtra(Intent.EXTRA_STREAM, uri)

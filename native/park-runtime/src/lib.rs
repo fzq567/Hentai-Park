@@ -1,5 +1,6 @@
 mod catalog;
 mod crypto;
+mod diagnostics;
 mod engine;
 pub use catalog::{installed_manifest, release, Installed, PluginPreview, SourceCatalog};
 mod native_host;
@@ -19,6 +20,13 @@ pub trait BrowserTransport: Send + Sync {
 }
 
 pub type SharedBrowserTransport = Arc<dyn BrowserTransport>;
+
+/// 插件调用结果与插件日志的宿主诊断出口。只传递 diagnostics 模块按白名单净化的事件。
+pub trait DiagnosticSink: Send + Sync {
+    fn event(&self, event: Value);
+}
+
+pub type SharedDiagnosticSink = Arc<dyn DiagnosticSink>;
 pub(crate) fn source_key(key: &str) -> bool {
     !key.is_empty()
         && key.len() <= 100

@@ -9,7 +9,31 @@ import kotlinx.coroutines.CompletableDeferred
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal fun createParkPlayer(context: Context): ExoPlayer {
     val renderers = DefaultRenderersFactory(context).setEnableDecoderFallback(true)
-    return ExoPlayer.Builder(context, renderers).build()
+    val player = ExoPlayer.Builder(context, renderers).build()
+    // 只记录播放状态变化，不记录逐帧事件。
+    player.addListener(object : Player.Listener {
+        private var last: RuntimeJournal.PlaybackState? = null
+        private fun update(state: RuntimeJournal.PlaybackState) {
+            if (state == last) return
+            last = state
+            RuntimeJournal.playerState(state)
+        }
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            update(
+                when (playbackState) {
+                    Player.STATE_IDLE -> RuntimeJournal.PlaybackState.IDLE
+                    Player.STATE_BUFFERING -> RuntimeJournal.PlaybackState.BUFFERING
+                    Player.STATE_READY -> RuntimeJournal.PlaybackState.READY
+                    Player.STATE_ENDED -> RuntimeJournal.PlaybackState.ENDED
+                    else -> return
+                }
+            )
+        }
+        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+            update(RuntimeJournal.PlaybackState.FAILED)
+        }
+    })
+    return player
 }
 
 // A PlayerView can be bound before its SurfaceView exists. Some hardware decoders

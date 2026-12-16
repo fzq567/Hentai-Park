@@ -1,4 +1,7 @@
-use crate::{BrowserTransport, Error, Invocation, NativeHost, SourceRuntime};
+use crate::{
+    BrowserTransport, Error, Invocation, NativeHost, SharedDiagnosticSink, SourceRuntime,
+};
+use std::time::Instant;
 mod install;
 mod settings;
 mod warm;
@@ -39,6 +42,7 @@ pub struct SourceCatalog {
     sessions: Arc<Sessions>,
     transport: Arc<Transport>,
     browser: Option<Arc<dyn BrowserTransport>>,
+    diagnostics: Option<SharedDiagnosticSink>,
     writers: Mutex<HashMap<String, Weak<Mutex<()>>>>,
     manifests: Mutex<HashMap<(String, String), Value>>,
     warm: warm::WarmPool,
@@ -96,6 +100,7 @@ impl SourceCatalog {
             sessions,
             transport,
             browser: None,
+            diagnostics: None,
             writers: Mutex::default(),
             manifests: Mutex::default(),
             warm: warm::WarmPool::default(),
@@ -114,11 +119,19 @@ impl SourceCatalog {
             sessions,
             transport,
             browser: Some(browser),
+            diagnostics: None,
             writers: Mutex::default(),
             manifests: Mutex::default(),
             warm: warm::WarmPool::default(),
         }
     }
+
+    /// 安装宿主诊断出口；FFI 平台实现回调把净化后的事件写入运行日志。
+    pub fn with_diagnostics(mut self, sink: SharedDiagnosticSink) -> Self {
+        self.diagnostics = Some(sink);
+        self
+    }
+
     fn inspect_script_cached(
         &self,
         key: &str,
@@ -366,14 +379,24 @@ impl SourceCatalog {
             transport: self.transport.clone(),
             generation,
             browser: self.browser.clone(),
+            diagnostics: self.diagnostics.clone(),
             polyfills: self.polyfills.clone(),
             script: script.to_owned(),
         };
         let require_account =
             manifest["account"]["required"] == true && !method.starts_with("account.");
+        let started = Instant::now();
         let result = self
             .warm
             .invoke(spec, &open, method, args, require_account, &call)?;
+        if let Some(sink) = &self.diagnostics {
+            sink.event(crate::diagnostics::source_event(
+                key,
+                method,
+                started.elapsed().as_millis() as u64,
+                &result,
+            ));
+        }
         if result["ok"] == true {
             let partition = || self.sessions.partition(key, park_net::Purpose::Source);
             match method {

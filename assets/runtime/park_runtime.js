@@ -16,6 +16,65 @@
   'use strict';
 
   const API_VERSION = 2;
+  const HTTP_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
+  let requestSequence = 0;
+  let activeTrace = null;
+
+  function validHost(value) {
+    return typeof value === 'string' && value.length <= 253 && /^[a-z0-9.-]+$/i.test(value) && /[a-z]/i.test(value);
+  }
+
+  function hostOf(value) {
+    try {
+      const host = new URL(String(value)).hostname.toLowerCase();
+      return validHost(host) ? host : '';
+    } catch (_) { return ''; }
+  }
+
+  function bodyBytes(response, request) {
+    const body = response && typeof response.body === 'string' ? response.body : '';
+    if (!body) return 0;
+    if (request && request.responseType === 'base64') {
+      let pad = 0;
+      if (body.endsWith('==')) pad = 2;
+      else if (body.endsWith('=')) pad = 1;
+      return Math.max(0, Math.floor(body.length * 3 / 4) - pad);
+    }
+    let bytes = 0;
+    for (let i = 0; i < body.length; i++) {
+      const c = body.charCodeAt(i);
+      if (c < 0x80) bytes += 1;
+      else if (c < 0x800) bytes += 2;
+      else if (c >= 0xd800 && c <= 0xdbff && i + 1 < body.length) { bytes += 4; i++; }
+      else bytes += 3;
+      if (bytes > 4294967295) return 4294967295;
+    }
+    return bytes;
+  }
+
+  function traceDiag(trace) {
+    const diag = {};
+    if (!trace) return diag;
+    if (/^\d{1,12}$/.test(trace.requestId || '')) diag.requestId = trace.requestId;
+    if (HTTP_METHODS.includes(trace.method)) diag.method = trace.method;
+    if (validHost(trace.host)) diag.host = trace.host;
+    if (trace.transport === 'native' || trace.transport === 'browser') diag.transport = trace.transport;
+    if (Number.isSafeInteger(trace.bytes) && trace.bytes >= 0 && trace.bytes <= 4294967295) diag.bytes = trace.bytes;
+    if (trace.cacheHit === 'hit' || trace.cacheHit === 'miss') diag.cacheHit = trace.cacheHit;
+    if (Number.isInteger(trace.attempt) && trace.attempt >= 0 && trace.attempt <= 9) diag.attempt = trace.attempt;
+    if (trace.retry) diag.retry = true;
+    return diag;
+  }
+
+  function annotateTransport(error, request, transport) {
+    if (!error || typeof error !== 'object') return;
+    const current = error.diagnostics && typeof error.diagnostics === 'object' ? error.diagnostics : {};
+    const host = hostOf(request && request.url);
+    const next = {...current};
+    if (!next.host && host) next.host = host;
+    if (transport === 'native' || transport === 'browser') next.transport = transport;
+    error.diagnostics = next;
+  }
 
   class ParkError extends Error {
     constructor(code, message, extra) {
@@ -304,16 +363,40 @@
       if (invocation !== undefined) o.invocation = invocation;
       let res;
       let fallbackAttempted = false;
+      const trace = activeTrace;
+      if (trace) {
+        requestSequence = requestSequence >= 999999999999 ? 1 : requestSequence + 1;
+        trace.requestId = String(requestSequence);
+        trace.method = String(method).toUpperCase();
+        trace.host = hostOf(o.url);
+        trace.transport = o.mode === 'browser' ? 'browser' : 'native';
+        trace.bytes = 0;
+        trace.cacheHit = 'miss';
+        trace.attempt = 0;
+        trace.retry = false;
+      }
+      const noteRetry = () => {
+        if (!trace) return;
+        trace.attempt = Math.min(9, (trace.attempt || 0) + 1);
+        trace.retry = true;
+      };
+      const noteTransport = transport => {
+        if (trace) trace.transport = transport;
+      };
       try {
         const nativeRequest = {...o, mode: o.mode === 'auto' ? 'native' : o.mode};
         try {
           res = await native().request(nativeRequest);
+          noteTransport(o.mode === 'browser' ? 'browser' : 'native');
           if (firewallBlocked(res, o)) throw new ParkError(ErrorCode.BLOCKED, '站点拒绝了当前网络的访问，请更换网络或代理后重试', {status: 403, diagnostics: {reason: 'FIREWALL_BLOCKED'}});
           if (canBrowserFallback(o) && shouldBrowserFallback(res, o)) {
             try {
               res = await native().request({...o, mode: 'browser'});
+              noteTransport('browser');
+              noteRetry();
               fallbackAttempted = true;
             } catch (fallbackError) {
+              annotateTransport(fallbackError, o, 'browser');
               if (fallbackError?.code !== ErrorCode.UNSUPPORTED) {
                 fallbackAttempted = true;
                 throw fallbackError;
@@ -321,18 +404,26 @@
             }
           }
         } catch (err) {
+          annotateTransport(err, o, o.mode === 'browser' ? 'browser' : 'native');
           rethrowNative(err);
         }
       } catch (err) {
         if (fallbackAttempted) throw err;
         if (!shouldRetryInBrowser(err, o)) throw err;
         try {
-          fallbackAttempted = true;
+          noteRetry();
           res = await native().request({...o, mode: 'browser'});
+          noteTransport('browser');
         } catch (fallbackError) {
+          annotateTransport(fallbackError, o, 'browser');
           if (fallbackError?.code === ErrorCode.UNSUPPORTED) throw err;
           rethrowNative(fallbackError);
         }
+      }
+      if (trace) {
+        const finalHost = hostOf(res.url || o.url);
+        if (finalHost) trace.host = finalHost;
+        trace.bytes = bodyBytes(res, o);
       }
       res.headers = res.headers || {};
       if (firewallBlocked(res, o)) throw new ParkError(ErrorCode.BLOCKED, '站点拒绝了当前网络的访问，请更换网络或代理后重试', {status: 403, diagnostics: {reason: 'FIREWALL_BLOCKED'}});
@@ -1198,7 +1289,8 @@
       def.cookies = createCookies(def);
       def.log = (...args) => {
         try {
-          native().log(def.key, 'info', args.length === 1 && args[0] && typeof args[0] === 'object' ? args[0] : null);
+          const fields = args.length === 1 && args[0] && typeof args[0] === 'object' && !Array.isArray(args[0]) ? args[0] : null;
+          native().log(def.key, 'info', fields);
         } catch (e) {
           /* ignore */
         }
@@ -1236,6 +1328,11 @@
       if (invocation === null) invocation = undefined;
       const entry = sources[key];
       if (!entry) return { ok: false, error: { code: ErrorCode.CONFIG, message: '站点未加载' } };
+      const previousTrace = activeTrace;
+      const trace = {
+        requestId: '', method: '', host: '', transport: '', bytes: 0, cacheHit: '', attempt: 0, retry: false,
+      };
+      activeTrace = trace;
       try {
         await entry.ready;
         // Namespaced methods ("account.login") still run with the source as `this`.
@@ -1413,17 +1510,27 @@
             value.description = html.paragraphs(html.parse('<html><body>' + description + '</body></html>').body).join('\n');
           }
         }
-        return { ok: true, value: value === undefined ? null : JSON.parse(JSON.stringify(value)) };
+        return { ok: true, value: value === undefined ? null : JSON.parse(JSON.stringify(value)), diag: traceDiag(trace) };
       } catch (err) {
         const code = (err && err.code) || ErrorCode.PARSE;
         const message = (err && err.message) || String(err);
         // The host logs the failure with the method name and the plugin's copy.
         const diagnostics = networkDiagnostics(err);
+        if (!diagnostics.host && validHost(trace.host)) diagnostics.host = trace.host;
+        if (!diagnostics.transport && (trace.transport === 'native' || trace.transport === 'browser')) {
+          diagnostics.transport = trace.transport;
+        }
         // Messages are templates; their values travel separately so the app can translate them.
         const params = err && err.params && typeof err.params === 'object'
           ? Object.fromEntries(Object.entries(err.params).map(([k, v]) => [k, v == null ? '' : String(v)]))
           : undefined;
-        return { ok: false, error: { code, message, params, status: err && err.status, url: err && err.url, diagnostics } };
+        return {
+          ok: false,
+          error: { code, message, params, status: err && err.status, url: err && err.url, diagnostics },
+          diag: traceDiag(trace),
+        };
+      } finally {
+        activeTrace = previousTrace;
       }
     },
 

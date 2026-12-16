@@ -24,7 +24,16 @@
     crypto: (op, args) => bridge('crypto', {op,args}),
     cookies: (op, args) => bridge('cookies', {op,args}),
     persist: (_key, data, flush) => bridge('persist', {data,flush}),
-    log() {}
+    log: (source, level, fields) => {
+      try {
+        // 字段白名单在 Rust/宿主侧强制筛选，这里只负责转发；错误不影响插件运行。
+        bridge('log', {
+          source: typeof source === 'string' ? source : '',
+          level: typeof level === 'string' ? level : '',
+          fields: fields && typeof fields === 'object' && !Array.isArray(fields) ? fields : null,
+        }).catch(() => {});
+      } catch (_) {}
+    }
   }};
   globalThis.atob = text => {
     const value = decode(String(text).replace(/[\t\n\f\r ]/g,''));

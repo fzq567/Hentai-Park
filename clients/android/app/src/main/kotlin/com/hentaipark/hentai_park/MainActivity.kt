@@ -600,7 +600,12 @@ internal class ReaderPreferences(activity: Activity, internal val store: Progres
         backupKeep=count
     }
     private suspend fun save(key: String,value: Any) {
-        withContext(Dispatchers.IO) { store.savePreference(key, value.toString()) }
+        try {
+            withContext(Dispatchers.IO) { store.savePreference(key, value.toString()) }
+        } catch (error: Exception) {
+            RuntimeJournal.failure(RuntimeJournal.Event.SettingsFailure, error)
+            throw error
+        }
     }
 }
 
@@ -692,6 +697,7 @@ class MainActivity : ComponentActivity() {
             val startupEvents = remember { mutableListOf<String>() }
             LaunchedEffect(attempt) {
                 var stage = "storage"
+                RuntimeJournal.startupStep(RuntimeJournal.Stage.STORAGE, attempt + 1)
                 fun log(outcome: String, code: String? = null) {
                     val entry = JSONObject().put("time", System.currentTimeMillis()).put("event", "startup")
                         .put("stage", stage).put("attempt", attempt + 1).put("outcome", outcome)
@@ -706,6 +712,7 @@ class MainActivity : ComponentActivity() {
                     val settings = withContext(Dispatchers.IO) {
                         opened = openLibrary(this@MainActivity)
                         stage = "preferences"
+                        RuntimeJournal.startupStep(RuntimeJournal.Stage.PREFERENCES, attempt + 1)
                         ReaderPreferences(this@MainActivity,opened!!).also {
                             WebViewProxy.apply(it.proxy)
                         }
@@ -717,6 +724,7 @@ class MainActivity : ComponentActivity() {
                     else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     library = settings to opened!!
                     opened = null
+                    RuntimeJournal.startupComplete()
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (error: StorageException) {
                     val code = when (error) {
@@ -726,10 +734,27 @@ class MainActivity : ComponentActivity() {
                         is StorageException.InvalidJournal, is StorageException.PendingRecovery -> "PENDING_RECOVERY"
                         else -> "STORAGE"
                     }
+                    val logCode = when (code) {
+                        "UNSUPPORTED_SCHEMA" -> RuntimeJournal.Code.SCHEMA
+                        "CORRUPT_DATABASE" -> RuntimeJournal.Code.CORRUPT
+                        "MISSING_DATABASE" -> RuntimeJournal.Code.MISSING
+                        "PENDING_RECOVERY" -> RuntimeJournal.Code.RECOVERY
+                        else -> RuntimeJournal.Code.STORAGE
+                    }
+                    RuntimeJournal.startupFailed(
+                        if (stage == "preferences") RuntimeJournal.Stage.PREFERENCES else RuntimeJournal.Stage.STORAGE,
+                        logCode, attempt + 1
+                    )
                     log("failed", code)
                     failure = storageMessage(error)
                 }
-                catch (_: Exception) { log("failed", "INITIALIZATION"); failure = "加载失败" }
+                catch (_: Exception) {
+                    RuntimeJournal.startupFailed(
+                        if (stage == "preferences") RuntimeJournal.Stage.PREFERENCES else RuntimeJournal.Stage.STORAGE,
+                        RuntimeJournal.Code.CONFIG, attempt + 1
+                    )
+                    log("failed", "INITIALIZATION"); failure = "加载失败"
+                }
                 finally { opened?.close() }
             }
             DisposableEffect(library) {
@@ -778,7 +803,10 @@ class MainActivity : ComponentActivity() {
                 while(true) {
                     try { checkAutomaticUpdates(this@MainActivity,store) }
                     catch(cancel:CancellationException){throw cancel}
-                    catch(_:Exception){ /* 单个目标的错误与退避保存在检查记录。 */ }
+                    catch(e:Exception){
+                        RuntimeJournal.failure(RuntimeJournal.Event.UpdateFailure, e)
+                        /* 单个目标的错误与退避保存在检查记录。 */
+                    }
                     kotlinx.coroutines.delay(60000)
                 }
             }
@@ -791,7 +819,10 @@ class MainActivity : ComponentActivity() {
                     prefs.backupFailed=false
                     if (created!=null) prefs.backupRevision++
                 } catch (cancel: CancellationException) { throw cancel }
-                catch (_: Exception) { prefs.backupFailed=true }
+                catch (e: Exception) {
+                    RuntimeJournal.failure(RuntimeJournal.Event.BackupFailure, e)
+                    prefs.backupFailed=true
+                }
             }
             val dark = prefs.mode == 2 || (prefs.mode == 0 && isSystemInDarkTheme())
             val scheme = remember(dark, prefs.accent) { parkColors(dark, prefs.accent) }

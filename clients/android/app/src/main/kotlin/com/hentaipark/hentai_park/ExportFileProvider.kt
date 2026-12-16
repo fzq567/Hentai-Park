@@ -112,14 +112,18 @@ class ExportFileProvider : ContentProvider() {
                 if (!output.exists()) workspace.delete()
             }
         }
-        internal fun shareDiagnostic(context: Context, report: String): Uri {
+        internal fun shareDiagnostic(context: Context, report: String): Uri =
+            shareDiagnostic(context) { writer -> writer.write(report) }
+
+        /** 流式写入诊断报告，避免长效日志（最多 100 MiB）在内存中拼成完整字符串。 */
+        internal fun shareDiagnostic(context: Context, write: (java.io.Writer) -> Unit): Uri {
             val directory = File(context.cacheDir, "diagnostic-reports")
             check(directory.isDirectory || directory.mkdirs())
             val expired = System.currentTimeMillis() - 24L * 60 * 60 * 1000
             directory.listFiles()?.filter { it.isFile && it.lastModified() < expired }?.forEach { it.delete() }
             val file = File.createTempFile("report-", ".txt", directory)
             return try {
-                file.writeText(report, Charsets.UTF_8)
+                file.bufferedWriter(Charsets.UTF_8).use { writer -> write(writer) }
                 grantValidated(context, file.canonicalFile, "hentaipark_log.txt")
             } catch (e: Exception) {
                 file.delete()

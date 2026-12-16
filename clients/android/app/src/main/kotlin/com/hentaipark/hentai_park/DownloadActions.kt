@@ -30,7 +30,8 @@ internal fun InvalidDownloadActions(store: ProgressStore, work: LibraryWork, pre
                     if (remove) store.removeInvalidDownload(work.source, work.workId)
                     else store.downloadChapters(work.source, work.workId)
                 }
-            } catch (_: StorageException) {
+            } catch (e: StorageException) {
+                RuntimeJournal.failure(RuntimeJournal.Event.DownloadFailure, e)
                 error = if (remove) "删除失败，请重试" else "下载记录恢复失败，请前往下载页处理"
             } finally { busy = false; changed() }
         }
@@ -74,7 +75,10 @@ internal fun DownloadChapterPicker(store: ProgressStore, work: LibraryWork, pref
             val rows = withContext(Dispatchers.IO) { store.downloadChapters(work.source, work.workId) }
             val only = rows.singleOrNull()
             if (only != null && readable(only.id)) onOpen(only.id) else chapters = rows
-        } catch (_: StorageException) { failure = "下载记录恢复失败" }
+        } catch (e: StorageException) {
+            RuntimeJournal.failure(RuntimeJournal.Event.DownloadFailure, e)
+            failure = "下载记录恢复失败"
+        }
     }
     if (chapters == null && failure == null) return
     ModalBottomSheet(onDismissRequest = { if (!deleting) dismiss() },
@@ -118,7 +122,10 @@ internal fun DownloadChapterPicker(store: ProgressStore, work: LibraryWork, pref
             confirm = false; deleting = true; failure = null
             scope.launch {
                 try { withContext(Dispatchers.IO) { store.deleteDownload(work.source, work.workId, selection.toList()) }; changed() }
-                catch (_: StorageException) { failure = "删除失败，请重试" }
+                catch (e: StorageException) {
+                    RuntimeJournal.failure(RuntimeJournal.Event.DownloadFailure, e)
+                    failure = "删除失败，请重试"
+                }
                 finally { deleting = false }
             }
         }) { Text(prefs.tr("删除")) } })
@@ -137,7 +144,8 @@ internal fun DownloadActions(store: ProgressStore, work: LibraryWork, prefs: Rea
         scope.launch {
             try {
                 changed(withContext(Dispatchers.IO) { store.deleteDownload(work.source, work.workId, ids) })
-            } catch (_: StorageException) {
+            } catch (e: StorageException) {
+                RuntimeJournal.failure(RuntimeJournal.Event.DownloadFailure, e)
                 failed = true
                 changed(false)
             } finally { busy = false }
@@ -154,7 +162,10 @@ internal fun DownloadActions(store: ProgressStore, work: LibraryWork, prefs: Rea
                 busy = true
                 scope.launch {
                     try { withContext(Dispatchers.IO) { store.setDownloadQueued(work.source,work.workId,!running) }; changed(false) }
-                    catch (_: StorageException) { changed(false) }
+                    catch (e: StorageException) {
+                        RuntimeJournal.failure(RuntimeJournal.Event.DownloadFailure, e)
+                        changed(false)
+                    }
                     finally { busy = false }
                 }
             }

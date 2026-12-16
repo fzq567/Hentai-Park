@@ -87,8 +87,13 @@ internal object AndroidSources {
             .flatMap { manager -> manager.acceptedIssuers.map { it.encoded } }
         val script = context.assets.open("park_polyfills.js").bufferedReader().use { it.readText() }
         val nextBrowser = AndroidSourceBrowser(context.applicationContext)
-        val replacement = SourceService.newWithBrowser(
-            context.filesDir.path, context.cacheDir.path, script, proxy, certs, nextBrowser
+        val replacement = SourceService.newWithBrowserAndDiagnostics(
+            context.filesDir.path, context.cacheDir.path, script, proxy, certs, nextBrowser,
+            object : SourceDiagnostics {
+                override fun event(payload: String) {
+                    RuntimeJournal.onRuntimeEvent(payload)
+                }
+            }
         )
         try {
             val index = context.assets.open("sources/index.json").bufferedReader().use { it.readText() }

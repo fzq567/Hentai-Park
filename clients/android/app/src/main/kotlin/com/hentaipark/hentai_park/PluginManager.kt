@@ -94,7 +94,10 @@ internal fun PluginManager(prefs:ReaderPreferences,initial:List<PluginChange>,ch
         scope.launch {
             try {action()}
             catch (e:CancellationException) {throw e}
-            catch (_:Exception) {message="站点加载失败，请重试"}
+            catch (e:Exception) {
+                RuntimeJournal.failure(RuntimeJournal.Event.PluginInstallFailure, e)
+                message="站点加载失败，请重试"
+            }
             finally {busy=false}
         }
     }
@@ -103,7 +106,10 @@ internal fun PluginManager(prefs:ReaderPreferences,initial:List<PluginChange>,ch
             rows=JSONObject(sourceCall(context,prefs.proxy){s,r->s.pluginRegistry(r)})
                 .getJSONArray("sources").rows().sortedBy { it.optInt("order") }
         } catch(e:CancellationException){throw e}
-        catch(_:Exception){message="站点加载失败，请重试"}
+        catch(e:Exception){
+            RuntimeJournal.failure(RuntimeJournal.Event.PluginInstallFailure, e)
+            message="站点加载失败，请重试"
+        }
     }
     val file=rememberLauncherForActivityResult(OpenDocument()){uri->
         if(uri!=null) work {
@@ -188,7 +194,10 @@ internal fun PluginManager(prefs:ReaderPreferences,initial:List<PluginChange>,ch
                                 }
                                 applied.add(change)
                             } catch (e: CancellationException) { throw e }
-                            catch (_: Exception) { message="部分站点更新失败" }
+                            catch (e: Exception) {
+                                RuntimeJournal.failure(RuntimeJournal.Event.PluginInstallFailure, e)
+                                message="部分站点更新失败"
+                            }
                         }
                         prefs.displayOrder.clear()
                         changes=changes.filterNot { it in applied }
@@ -345,7 +354,10 @@ internal fun PluginMaintenance(source:String,prefs:ReaderPreferences,leave:()->U
                 JSONObject(text).getJSONArray("sources").objects().find {it.getString("key")==source}?.getString("file")
             }
         } catch(e:CancellationException){throw e}
-        catch(_:Exception){error="站点加载失败，请重试"}
+        catch(e:Exception){
+            RuntimeJournal.failure(RuntimeJournal.Event.PluginInstallFailure, e)
+            error="站点加载失败，请重试"
+        }
     }
     val row=record
     val managed=row?.optString("origin","builtin") in setOf("builtin","official")
@@ -362,7 +374,10 @@ internal fun PluginMaintenance(source:String,prefs:ReaderPreferences,leave:()->U
                 } else null
                 offer=sourceCall(context,prefs.proxy){s,r->s.previewInstalledPlugin(row.toString(),action,bytes,version,r)}
             } catch(e:CancellationException){throw e}
-            catch(_:Exception){error="站点加载失败，请重试"}
+            catch(e:Exception){
+            RuntimeJournal.failure(RuntimeJournal.Event.PluginInstallFailure, e)
+            error="站点加载失败，请重试"
+        }
             finally{active=false}
         }
     }
@@ -384,7 +399,10 @@ internal fun PluginMaintenance(source:String,prefs:ReaderPreferences,leave:()->U
                     prefs.displayOrder.clear();offer=null
                     if(removing) leave() else {attempt++;updated()}
                 } catch(e:CancellationException){throw e}
-                catch(_:Exception){error="站点加载失败，请重试"}
+                catch(e:Exception){
+            RuntimeJournal.failure(RuntimeJournal.Event.PluginInstallFailure, e)
+            error="站点加载失败，请重试"
+        }
                 finally{active=false}
             }
         }

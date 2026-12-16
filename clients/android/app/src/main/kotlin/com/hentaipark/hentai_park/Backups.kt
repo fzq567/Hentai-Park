@@ -245,9 +245,15 @@ internal fun Backups(store: ProgressStore, prefs: ReaderPreferences, restored: (
                     val uri=withContext(Dispatchers.IO) { ExportFileProvider.grant(context,File(dir,name)) }
                     saver(uri,name,"application/octet-stream")
                 } catch(e:CancellationException) { throw e }
-                catch(_:Exception) { error="操作失败，请重试" }
+                catch(e:Exception) {
+                    RuntimeJournal.failure(RuntimeJournal.Event.ExportFailure, e)
+                    error="操作失败，请重试"
+                }
             } catch (cancel: CancellationException) { throw cancel }
-            catch (_:Exception) { error="导出失败，请重试" }
+            catch (e:Exception) {
+                RuntimeJournal.failure(RuntimeJournal.Event.ExportFailure, e)
+                error="导出失败，请重试"
+            }
             finally { call.close();active=null }
         }
     }) {Text(prefs.tr("创建"))}})
@@ -268,7 +274,10 @@ internal fun Backups(store: ProgressStore, prefs: ReaderPreferences, restored: (
                             check(file.isFile && file.delete())
                         }
                     } catch (cancel: CancellationException) { throw cancel }
-                    catch (_:Exception) { error="删除失败，请重试" }
+                    catch (e:Exception) {
+                        RuntimeJournal.failure(RuntimeJournal.Event.BackupFailure, e)
+                        error="删除失败，请重试"
+                    }
                     finally { deleting=false;deleteFile=null;revision++ }
                 }
             }){Text(prefs.tr("删除"),color=MaterialTheme.colorScheme.error)}}
@@ -308,8 +317,14 @@ internal fun Backups(store: ProgressStore, prefs: ReaderPreferences, restored: (
                     missing=suggestions
                     complete=true
                 } catch (cancel:CancellationException) {throw cancel}
-                catch (_:StorageException.InvalidBackup) {error="密码或本机密钥不匹配，或备份文件无效。"}
-                catch (_:Exception) {error="恢复失败，请重试"}
+                catch (e:StorageException.InvalidBackup) {
+                    RuntimeJournal.failure(RuntimeJournal.Event.BackupFailure, e)
+                    error="密码或本机密钥不匹配，或备份文件无效。"
+                }
+                catch (e:Exception) {
+                    RuntimeJournal.failure(RuntimeJournal.Event.BackupFailure, e)
+                    error="恢复失败，请重试"
+                }
                 finally {call.close();active=null}
             }
         }) {Text(prefs.tr("恢复"))}},dismissButton={TextButton(onClick=::dismiss){Text(prefs.tr("取消"))}})

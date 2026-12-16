@@ -100,6 +100,19 @@ pub trait SourceBrowser: Send + Sync {
     fn request(&self, source: String, payload: String) -> String;
 }
 
+/// 宿主诊断出口：payload 为已按白名单净化的 JSON 事件（source_call / plugin_log）。
+#[uniffi::export(callback_interface)]
+pub trait SourceDiagnostics: Send + Sync {
+    fn event(&self, payload: String);
+}
+
+struct DiagnosticsBridge(Arc<dyn SourceDiagnostics>);
+impl park_runtime::DiagnosticSink for DiagnosticsBridge {
+    fn event(&self, event: serde_json::Value) {
+        self.0.event(event.to_string());
+    }
+}
+
 struct BrowserTransportBridge(Arc<dyn SourceBrowser>);
 impl park_runtime::BrowserTransport for BrowserTransportBridge {
     fn close_session(&self, source: &str, session: &str) {
@@ -575,6 +588,7 @@ fn open_source_service(
     proxy: String,
     system_roots: Vec<Vec<u8>>,
     browser: Option<Arc<dyn park_runtime::BrowserTransport>>,
+    diagnostics: Option<Arc<dyn park_runtime::DiagnosticSink>>,
 ) -> Result<Arc<SourceService>> {
     park_domain::install_crash_diagnostics();
     let root = PathBuf::from(support).join("park");
@@ -601,6 +615,10 @@ fn open_source_service(
         ),
         None => SourceCatalog::new(&root, polyfills, sessions, routes.transport.clone()),
     };
+    let catalog = match diagnostics {
+        Some(sink) => catalog.with_diagnostics(sink),
+        None => catalog,
+    };
     Ok(Arc::new(SourceService {
         catalog: Arc::new(catalog),
         routes,
@@ -625,6 +643,7 @@ impl SourceService {
             proxy,
             system_roots,
             None,
+            None,
         )
     }
     #[uniffi::constructor]
@@ -643,6 +662,27 @@ impl SourceService {
             proxy,
             system_roots,
             Some(Arc::new(BrowserTransportBridge(Arc::from(browser)))),
+            None,
+        )
+    }
+    #[uniffi::constructor]
+    pub fn new_with_browser_and_diagnostics(
+        support: String,
+        cache_directory: String,
+        polyfills: String,
+        proxy: String,
+        system_roots: Vec<Vec<u8>>,
+        browser: Box<dyn SourceBrowser>,
+        diagnostics: Box<dyn SourceDiagnostics>,
+    ) -> Result<Arc<Self>> {
+        open_source_service(
+            support,
+            cache_directory,
+            polyfills,
+            proxy,
+            system_roots,
+            Some(Arc::new(BrowserTransportBridge(Arc::from(browser)))),
+            Some(Arc::new(DiagnosticsBridge(Arc::from(diagnostics)))),
         )
     }
     pub fn video_lines(

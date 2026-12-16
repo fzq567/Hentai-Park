@@ -161,7 +161,10 @@ class DownloadService : Service() {
                     }
                     finished.add(key)
                 } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { finished.add(key) }
+                catch (e: Exception) {
+                    RuntimeJournal.failure(RuntimeJournal.Event.DownloadFailure, e)
+                    finished.add(key)
+                }
             }
             jobs[key] = worker
             active[key.source] = count + 1

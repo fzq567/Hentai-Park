@@ -80,7 +80,10 @@ internal fun LibraryCover(store: ProgressStore, row: LibraryWork, prefs: ReaderP
                                 ?: CoverLoad(decode(), false)
                         }
                     } catch (cancel: CancellationException) { throw cancel }
-                    catch (_: Exception) { null }
+                    catch (e: Exception) {
+                        RuntimeJournal.failure(RuntimeJournal.Event.ImageFailure, e)
+                        null
+                    }
                 }
             }
             if (loaded == null) failed = true else image = loaded to blurred
